@@ -1,4 +1,5 @@
-import {sizeLine,BELTS,TYPES as T,kinds,edgeKey,compatible,isMachine,bonuses,preset,templates,solve,valid} from './engine.mjs'
+import {ROBOTS,RECEIVER,MAX_DENSITY,defaultFleet,peak,collection} from './fleet.mjs'
+import {sizeFleet,sizeLine,BELTS,TYPES as T,kinds,edgeKey,compatible,isMachine,bonuses,preset,templates,solve,valid} from './engine.mjs'
 import {icon} from './icons.mjs'
 
 const $=id=>document.getElementById(id)
@@ -14,7 +15,7 @@ const button=(i,label,action,cls='icon')=>`<button class="${cls}" title="${label
 const color=t=>'style="--c:'+T[t].color+'"'
 const W=224,H=184,MID=88,EPS=1e-6
 const storage='moongraph.v1',stage=$('stage'),inspector=$('inspector'),dialog=$('dialog')
-let project=preset(),result,selected=null,wire=null,drag=null
+let project=sizeFleet('refined',defaultFleet()),result,selected=null,wire=null,drag=null
 let scale=1,tx=0,ty=0,portrait=false,autoFit=true,timer,stored=true
 let backwards=[],forwards=[]
 const node=id=>project.nodes.find(n=>n.id===Number(id))
@@ -60,7 +61,7 @@ function replace(p){
 function menu(){
   const groups=[['Recursos',['dust']],['Produção',kinds.slice(1,-1)],['Logística',['sale']]]
   $('palette').innerHTML=groups.map(([label,ts])=>`<div class="group"><h3>${label}</h3>`+ts.map(k=>{
-    const t=T[k],sub=t.rate?t.name+' · '+t.rate+' kg/min':k==='sale'?'Venda de materiais':'Fornecer poeira'
+    const t=T[k],sub=t.rate?t.name+' · '+t.rate+' kg/min':k==='sale'?'Venda de materiais':'Frota ou vazão manual'
     return `<button class="tile" data-type="${k}" ${color(k)} title="Adicionar ${t.title.toLowerCase()}">${art(k)}<span><b>${t.title}</b><small>${sub}</small></span>${icon('grip')}</button>`
   }).join('')+'</div>').join('')
 }
@@ -72,11 +73,18 @@ function messages(n){
   }
   return issues
 }
+function underfed(n){
+  if(!isMachine(n.type)||n.load>=1-EPS)return false
+  // An optimal whole-machine count can leave a fraction of one machine idle.
+  return !n.output||!n.outs.length||n.capacity-n.output>=T[n.type].rate-EPS||
+    result.totals.spare>EPS||result.transport.issues.length>0||result.totals.held>EPS
+}
 function diagnose(){
   const alerts=[]
   for(const n of Object.values(result.by)){
+    if(n.fleetData?.blocked>EPS)alerts.push([n.id,'Faltam '+(n.fleetData.minimum-n.fleetData.receivers)+' receptores. A coleta excede a saída em '+fmt(n.fleetData.blocked)+' kg/min.'])
     if(n.type==='sale'&&!n.ins.length)alerts.push([n.id,'Sem esteira de entrada'])
-    if(n.load<1-EPS&&isMachine(n.type)){
+    if(underfed(n)){
       const missing=Object.keys(n.need).filter(k=>!n.ins.some(i=>result.links[i].type===k))
       alerts.push([n.id,missing.length?'Conecte '+missing.map(t=>T[t].name.toLowerCase()).join(' e '):'Para chegar a 100%, faltam '+messages(n).join(' e ')])
     }
@@ -87,16 +95,20 @@ function diagnose(){
 function stats(){
   const t=result.totals
   const data=[
-    ['dust','Entrada de poeira',fmt(t.dust),'kg/min','#ffcb58'],
+    ['dust',t.peak?'Poeira · pico teórico':'Entrada de poeira',fmt(t.dust),'kg/min','#ffcb58'],
     ['box','Saída para venda',fmt(t.sold),'kg/min','#8aafff'],
     ['power','Potência instalada',fmt(t.kw),'kW','#c99bfc'],
-    ['trend','Receita',cash(t.revenue),'/min','#56e4ac']
+    ['trend',t.peak?'Receita teórica':'Receita',cash(t.revenue),'/min','#56e4ac']
   ]
   $('stats').innerHTML=data.map(([i,label,v,unit,c])=>`<button style="--c:${c}"><span class="metricIcon">${icon(i)}</span><span><small>${label}</small><b>${v} <em>${unit}</em></b></span></button>`).join('')
-  const alerts=diagnose().length
+  const bottlenecks=result.transport.issues.length
+  const alerts=diagnose().length+bottlenecks
+  $('fleet').innerHTML=art('joonas')+(t.robots?'Frota · '+fmt(t.robots):'Frota')
+  $('speed').classList.toggle('restricted',!!bottlenecks)
   $('balance').innerHTML=`<span class="led"></span>`+(alerts===0?(project.nodes.length?'Fluxo equilibrado':'Mapa vazio'):alerts+' '+(alerts===1?'alerta':'alertas'))+icon('down')
+  if(bottlenecks)$('balance').innerHTML='<span class="led"></span>'+bottlenecks+(bottlenecks===1?' gargalo':' gargalos')+icon('down')
   $('balance').classList.toggle('warn',alerts>0)
-  $('speed').innerHTML=icon('belt')+mk(project.mk)+'<span>·</span> '+result.belt+' itens/min'
+  $('speed').innerHTML=icon('belt')+mk(project.mk)+'<span> · '+result.belt+' itens/min</span>'+icon('down')
 }
 
 function point(n,out,type){
@@ -126,17 +138,17 @@ function port(n,out,type){
 }
 function station(n){
   const {type:k,qty:q,id}=n,t=T[k],a=pos(n)
-  const sale=k==='sale',dust=k==='dust',machine=isMachine(k)
-  const low=machine&&n.load<1-EPS,alert=low||n.spare>EPS||sale&&!n.ins.length
+  const sale=k==='sale',dust=k==='dust',machine=isMachine(k),rig=!!n.fleet
+  const low=underfed(n),alert=low||n.blocked||n.fleetData?.blocked>EPS||n.spare>EPS||sale&&!n.ins.length
   const desc=dust?'Fornecimento':sale?(q>1?'Entradas':'Entrada'):'Máquinas'
-  const head=`<div class="cardHead"><span class="led"></span><b>${t.title}</b><button class="icon more" data-do="inspect" aria-label="Detalhes de ${t.title}">${icon('more')}</button></div>`
+  const head=`<div class="cardHead"><span class="led"></span><b>${rig?'Frota · '+modeName[n.fleet.mode]:t.title}</b><button class="icon more" data-do="inspect" aria-label="Detalhes de ${t.title}">${icon('more')}</button></div>`
   const count=`<div class="numbers"><small>${desc}</small>${dust?
     `<button class="source" data-do="inspect">${fmt(q)} ${icon('edit')}</button><small>kg/min</small>`:
     `<div class="counter">${button('minus','Diminuir','dec')}<button data-do="inspect" aria-label="Quantidade">${q}</button>${button('plus','Aumentar','inc')}</div>`}
     ${machine?`<small class="load ${low?'low':''}">${fmt(n.load*100)}%</small>`:sale?`<small>${fmt(n.items)} itens/min</small>`:''}</div>`
   const footer=`<div class="output"><span>${sale?icon('trend'):'<i></i>'}${sale?'Receita':t.name}</span><b>${sale?cash(n.revenue):fmt(n.output)} <em>${sale?'/min':'kg/min'}</em></b></div>`
   const ports=(dust?'':sale?port(n,false):Object.keys(t.inputs).map(type=>port(n,false,type)).join(''))+(sale?'':port(n,true,k))
-  return `<article class="node ${alert?'problem':''} ${selected===id?'selected':''}" id="n${id}" data-node="${id}" tabindex="0" aria-label="${t.title}, ${fmt(n.output)} kg por minuto" style="left:${a.x}px;top:${a.y}px;--c:${t.color}">${head}<div class="machine">${art(k)}${count}</div>${footer}${ports}</article>`
+  return `<article class="node ${rig?'hasFleet':''} ${alert?'problem':''} ${selected===id?'selected':''}" id="n${id}" data-node="${id}" tabindex="0" aria-label="${t.title}, ${fmt(n.output)} kg por minuto" style="left:${a.x}px;top:${a.y}px;--c:${t.color}">${head}${rig?fleetCard(n):'<div class="machine">'+art(k)+count+'</div>'}${footer}${ports}</article>`
 }
 // Round the corners of a rectilinear route without changing its port tangents.
 function elbows(points){
@@ -191,13 +203,14 @@ function drawLinks(cursor){
   for(const e of result.links){
     const a=node(e.from),b=node(e.to),{d,lx,ly,end}=route(a,b)
     const key=edgeKey(e),txt=fmt(e.rate)+' kg/min',width=Math.max(83,txt.length*(innerWidth<=610?7.4:6.9)+16)
-    const lanes=e.lanes>1?'<text class="lanes" y="-19">'+e.lanes+'× '+mk(project.mk)+'</text>':''
+    const lanes='<text class="lanes" y="-19">'+(e.lanes>1?e.lanes+'× ':'')+mk(e.tier)+' · '+(e.blocked?'limite':(e.fill<1-EPS?Math.floor(e.fill*100):100)+'%')+'</text>'
+    const level=e.blocked?'limited':e.fill>=1-EPS?'at-cap':'' 
     const angle=end.dir===0?90:end.dir<0?0:180
-    svg+=`<g data-edge="${key}" ${color(e.type)} class="edge ${e.rate<EPS?'empty':''} ${selected===key?'chosen':''}" tabindex="0" role="button" aria-label="${T[e.type].name}, ${txt}. Editar esteira">
-      <path d="${d}" class="hit"/><path class="track" d="${d}"/><path class="flow" d="${d}"/>
+    svg+=`<g data-edge="${key}" ${color(e.type)} class="edge ${level} ${e.rate<EPS?'empty':''} ${selected===key?'chosen':''}" tabindex="0" role="button" aria-label="${T[e.type].name}, ${txt}. Editar esteira">
+      <path d="${d}" class="hit"/><path class="rail" d="${d}"/><path class="track" d="${d}"/><path class="flow" d="${d}"/>
       <path class="tip" transform="translate(${end.x+end.dir*16} ${end.y-(end.dir?0:16)}) rotate(${angle})" d="M-5 -5L1 0 -5 5"/>
     </g>`
-    labels+=`<g data-edge="${key}" ${color(e.type)} class="edge ${selected===key?'chosen':''}" transform="translate(${lx} ${ly})">${lanes}<rect x="${-width/2}" y="-12" width="${width}" height="24" rx="7"/><text y="4">${txt}</text></g>`
+    labels+=`<g data-edge="${key}" ${color(e.type)} class="edge ${level} ${selected===key?'chosen':''}" transform="translate(${lx} ${ly})">${lanes}<rect x="${-width/2}" y="-12" width="${width}" height="24" rx="7"/><text y="4">${txt}</text></g>`
   }
   if(cursor&&wire){
     const p=point(node(wire.id),wire.port==='out',wire.port==='sale'?undefined:wire.port)
@@ -272,7 +285,7 @@ function link(a,b){
   project.edges.push({from:a.id,to:b.id,lanes:1,cap:null})
 }
 function newId(){let id=1;while(node(id))id++;return id}
-function addNode(type,coords=null,parent=null){
+function addNode(type,coords=null,parent=null,rig=null){
   const id=newId(),origin=wire&&node(wire.id)
   if(!parent&&origin&&wire.port!=='out')parent=origin
   const c=world(stage.clientWidth/2,stage.clientHeight/2)
@@ -292,6 +305,7 @@ function addNode(type,coords=null,parent=null){
   selected=wire=null;hideMenu()
   edit(()=>{
     if(project.nodes.length>=80)throw Error('Limite de 80 grupos atingido. Aumente a quantidade em um grupo.')
+    if(rig){next.fleet=rig.fleet;project.mk=rig.tier}
     project.nodes.push(next)
     if(parent&&compatible(next,parent)&&(prevWire===null||prevWire.port==='sale'||prevWire.port===type))link(next,parent)
     else if(origin&&prevWire.port==='out'&&compatible(origin,next))link(origin,next)
@@ -352,7 +366,7 @@ function select(id){
   drawLinks();showInspector()
   if(node(id))showNode(node(id))
 }
-const field=(id,label,value,max,step=1,min=1)=>`<label>${label}<input required type="number" id="${id}" inputmode="${step===1?'numeric':'decimal'}" value="${value}" min="${min}" max="${max}" step="${step}"></label>`
+const field=(id,label,value,max,step=1,min=1)=>`<label>${label}<input required type="number" id="${id}" inputmode="${step===1?'numeric':'decimal'}" value="${esc(value)}" min="${min}" max="${max}" step="${step}"></label>`
 const line=(title,value)=>`<div class="line"><span>${title}</span><b>${value}</b></div>`
 const head=(title,pre='')=>`<div class="sectionHead">${pre}<h2>${title}</h2>${button('close','Fechar','close')}</div>`
 const note=text=>`<p class="note">${text}</p>`
@@ -362,12 +376,16 @@ function showInspector(){
   if(typeof selected==='string'){
     const e=result.links.find(e=>edgeKey(e)===selected)
     if(!e){selected=null;inspector.hidden=true;return}
-    const t=T[e.type],cap=e.lanes*result.belt*t.weight
+    const t=T[e.type],cap=e.physical
     html=head('Esteira de '+t.name.toLowerCase(),icon('belt'))+
       note(T[node(e.from).type].title+' → '+T[node(e.to).type].title)+
       line('Vazão',fmt(e.rate)+' kg/min')+line('Itens',fmt(e.rate/t.weight)+' /min')+
       line('Capacidade física',fmt(cap)+' kg/min')+
-      '<form id="limits">'+field('lanes','Esteiras paralelas · '+mk(project.mk),e.lanes,999)+
+      line('Ocupação',fmt(100*e.fill)+'%')+
+      '<div class="bar usage"><div style="width:'+Math.min(e.fill*100,100)+'%"></div></div>'+
+      (e.blocked?'<div class="dangerNote">Este trecho limita a linha. Para '+fmt(e.request)+' kg/min, use '+e.minimum+'× '+mk(e.tier)+(e.bestTier?' ou '+e.lanes+'× '+mk(e.bestTier):'')+'.</div>':note(e.cap!=null&&e.cap<cap-EPS&&e.rate>=e.cap-EPS?'O limite manual está ativo.':e.fill>=1-EPS?'Esteira cheia, sem perda adicional neste cenário.':'Folga de '+fmt(cap-e.rate)+' kg/min nesta ligação.'))+
+      '<form id="limits"><label>Esteira deste trecho<select id="edgeTier">'+options(e.mk,'Padrão · '+mk(project.mk))+'</select></label>'+field('lanes','Esteiras paralelas',e.lanes,999)+
+      '<div id="edgePreview"></div>'+
       `<label>Limite manual em kg/min<input id="limit" type="number" inputmode="decimal" step="any" min="0.001" max="1000000" placeholder="Automático" value="${e.cap??''}"></label>`+
       '<button class="btn primary wide">Aplicar limites</button></form>'+
       button('trash','Desconectar esteira','remove','btn danger wide')
@@ -378,6 +396,14 @@ function showInspector(){
     const units=dust?'Poeira disponível (kg/min)':sale?'Entradas da base':'Máquinas em paralelo'
     html=head(t.title,art(k))+
       '<form class="qtyForm">'+field('qty',units,n.qty,dust?1000000:9999)+'<button class="btn primary">Aplicar</button></form>'
+    if(dust){
+      const m=n.fleetData
+      if(m)html=head('Frota e receptores',art('catcher'))+line('J.O.O.N.A.S. / R.O.N.I.',n.fleet.j+' / '+n.fleet.r)+line(modeName[n.fleet.mode],fmt(m.raw)+' kg/min')+line('Receptores · '+(n.fleet.receivers?'manual':'auto'),m.receivers+' / '+m.minimum)+line('Capacidade por saída',fmt(m.per)+' kg/min')+line('Armazenamento',fmt(m.buffer)+' kg')+line('Disponível',fmt(m.available)+' kg/min')+
+        (m.blocked>EPS?'<div class="dangerNote">Retidos nos robôs · '+fmt(m.blocked)+' kg/min</div>':'')+
+        (n.fleet.mode==='peak'?note('Pico geométrico com densidade máxima. Use uma medição para refletir seu terreno.'):'')
+      html+=button('settings',m?'Editar frota e coleta':'Calcular pelos robôs','fleet','btn primary wide')
+      if(m)html+=button('edit','Usar vazão manual','manual','btn wide')
+    }
     if(isMachine(k)){
       const recipe=Object.entries(t.inputs).map(([key,v])=>v+' kg de '+T[key].name.toLowerCase()).join(' + ')
       html+=note(`Por ciclo de ${t.seconds} s, cada máquina transforma ${recipe} em ${t.batch} kg de ${t.name.toLowerCase()}.`)+
@@ -387,7 +413,7 @@ function showInspector(){
         const received=n.got[kind],missing=need-received
         html+=`<div class="resource" ${color(kind)}>${line(T[kind].name,fmt(received)+' / '+fmt(need)+' kg')}<div class="bar"><div style="width:${100*received/need}%"></div></div>`
         if(T[kind].rate)html+='<small class="req">Para 100% · '+Math.ceil(need/T[kind].rate-1e-7)+' × '+T[kind].title+'</small>'
-        if(missing>EPS){
+        if(missing>EPS&&underfed(n)){
           const needed=Math.ceil(missing/(T[kind].rate||1)-1e-7)
           html+=`<small>Faltam ${fmt(missing)} kg/min</small>`+button('plus',kind==='dust'?'Adicionar entrada de '+fmt(needed)+' kg/min':'Adicionar '+needed+' × '+T[kind].title,'feed:'+kind,'mini')
         }
@@ -395,10 +421,12 @@ function showInspector(){
       }
       html+='<h3>Produção por minuto</h3>'+line(t.name,fmt(n.output)+' / '+fmt(n.capacity)+' kg')+line('Capacidade por máquina',fmt(t.rate)+' kg/min')
     }else if(sale){
-      html+=line('Itens/min',fmt(n.items)+' / '+fmt(n.capacity))+line('Bônus de venda','+'+project.bonus+'%')+line('Receita por minuto',cash(n.revenue))+'<h3>Materiais vendidos por minuto</h3>'
+      html+='<label>Esteira por entrada<select id="saleTier">'+options(n.intakeMk,'Automática · '+mk(n.finalMk))+'</select></label>'+
+        (n.blocked?'<div class="dangerNote">Para o fluxo livre, use '+n.minimum+' entradas '+mk(n.finalMk)+'.</div>':'')+
+        line('Itens/min',fmt(n.items)+' / '+fmt(n.capacity))+line('Bônus de venda','+'+project.bonus+'%')+line('Receita por minuto',cash(n.revenue))+'<h3>Materiais vendidos por minuto</h3>'
       for(const [kind,v] of Object.entries(n.got))html+=line(T[kind].name+' · '+fmt(v)+' kg',cash(v*result.multiplier*T[kind].price))
       if(!n.ins.length)html+=note('Ligue a saída de um equipamento a esta entrada para vender.')
-    }else html+=note('Use a coleta medida dos seus robôs. A entrada soma os receptores que alimentam este grupo.')+line('Poeira utilizada',fmt(n.used)+' kg/min')
+    }else html+=(n.fleet?'':note('Informe a coleta após os receptores ou configure a frota.'))+line('Poeira utilizada',fmt(n.used)+' kg/min')
     if(!sale)html+=line('Sem destino',fmt(n.spare)+' kg/min')+line('Venda por kg',cash(t.price*result.multiplier))
     if(!sale)html+=button('layout','Dimensionar linha completa','sizing','btn wide')
     html+='<h3>Conexões</h3>'
@@ -412,11 +440,23 @@ function showInspector(){
   if(inspector.dataset.key!==String(selected))inspector.scrollTop=0
   inspector.dataset.key=selected;inspector.innerHTML=html;inspector.hidden=false
   const form=inspector.querySelector('form')
+  if(!form)return
+  if($('edgeTier')){
+    const overview=()=>{
+      const e=result.links.find(e=>edgeKey(e)===selected)
+      const speed=BELTS[(+$('edgeTier').value||project.mk)-1]
+      $('edgePreview').textContent=fmt(speed*(+$('lanes').value)*T[e.type].weight)+' kg/min de capacidade'
+    }
+    form.oninput=overview;overview()
+  }
+  if($('saleTier'))$('saleTier').onchange=()=>{
+    edit(()=>{node(selected).intakeMk=+$('saleTier').value||null})
+  }
   form.onsubmit=event=>{
     event.preventDefault()
     if(form.id==='limits'){
       const e=project.edges.find(e=>edgeKey(e)===selected)
-      edit(()=>{e.lanes=+$('lanes').value;e.cap=$('limit').value?+$('limit').value:null})
+      edit(()=>{e.mk=+$('edgeTier').value||null;e.lanes=+$('lanes').value;e.cap=$('limit').value?+$('limit').value:null})
     }else changeQty(node(selected),+$('qty').value)
   }
 }
@@ -424,7 +464,10 @@ inspector.onclick=e=>{
   const action=e.target.closest('[data-do]')?.dataset.do,n=node(selected)
   if(!action)return
   if(action==='close')select(null)
-  if(action==='sizing')sizeDialog(n.type==='dust'?'refined':n.type,n.type==='dust'?'dust':'machines',n.qty)
+  if(action==='fleet')fleetDialog(n)
+  if(action==='manual')edit(()=>{n.qty=Math.max(1,Math.round(result.by[n.id].capacity));delete n.fleet})
+  if(action==='sizing'&&n?.fleet)fleetDialog(n,true)
+  else if(action==='sizing')sizeDialog(n.type==='dust'?'refined':n.type,n.type==='dust'?'dust':'machines',n.qty)
   if(action==='remove'){const id=selected;select(null);remove(id)}
   if(action==='flip')edit(()=>portrait?n.mrev=!n.mrev:n.rev=!n.rev)
   if(action.startsWith('feed:'))addNode(action.split(':')[1],null,n)
@@ -444,11 +487,239 @@ function modal(title,body){
   if(!dialog.open)dialog.showModal()
   dialog.scrollTop=0
 }
-function sizeDialog(key='refined',mode='dust',amount=result.totals.dust||300){
+function options(tier,auto){
+  return (auto?'<option value="0">'+auto+'</option>':'')+
+    BELTS.map((v,i)=>`<option value="${i+1}" ${tier===i+1?'selected':''}>${mk(i+1)} · ${v} itens/min</option>`).join('')
+}
+const modeName={peak:'Pico teórico',unit:'Por robô',sample:'Frota medida'}
+function fleetCard(n){
+  const f=n.fleet
+  return `<div class="rig">`+['j','r','c'].map(k=>{
+    const t=ROBOTS[k]||{art:'catcher',name:'Receptores'}
+    const amount=k==='c'?n.fleetData.receivers:f[k]
+    return `<div class="rigRow">${art(t.art)}<span>${t.name}</span><div class="counter">${button('minus','Diminuir '+t.name,'remove-'+k)}<button data-do="fleet" aria-label="Editar ${t.name}">${amount}</button>${button('plus','Aumentar '+t.name,'add-'+k)}</div></div>`
+  }).join('')+'</div>'
+}
+function adjustFleet(n,k,d){
+  const f=n.fleet
+  if(k!=='c'&&f.mode==='sample'){fleetDialog(n);return}
+  const q=(k==='c'?result.by[n.id].fleetData.receivers:f[k])+d
+  if(q<0||q>9999||(!q&&(k==='c'||!(k==='r'?f.j:f.r))))return
+  if(f.mode==='unit'&&k!=='c'&&!f[k+'Rate']){fleetDialog(n);return}
+  edit(()=>{n.fleet={...f,[k==='c'?'receivers':k]:q}})
+}
+function fleetDialog(source,build=false){
+  const sources=project.nodes.filter(n=>n.type==='dust')
+  if(!source&&sources.length>1){
+    modal('Escolha a entrada',note('Atribua cada robô a uma única entrada para não somar sua coleta duas vezes.')+
+      sources.map((n,i)=>button('right','Entrada '+(i+1)+' · '+fmt(result.by[n.id].capacity)+' kg/min','fleet:'+n.id,'btn wide')).join(''))
+    return
+  }
+  const n=source||sources[0],f=n?.fleet??defaultFleet()
+  const end=project.edges.find(e=>node(e.to).type==='sale')
+  const product=end?node(end.from).type:'refined'
+  const row=k=>{
+    const t=ROBOTS[k]
+    return `<div class="fleetCell">${art(t.art)}${field('bots'+k,t.name,f[k],9999,1,0)}<small>${fmt(t.width*t.speed)} m²/s · ${t.bin} kg</small></div>`
+  }
+  modal('Coleta da frota',`<form id="fleetForm">
+    <div class="fleetGrid">${row('j')}${row('r')}</div>
+    <label>Como calcular a coleta<select id="rateMode">
+      <option value="peak">Pico teórico da área varrida</option>
+      <option value="unit">Medição por robô · kg/min</option>
+      <option value="sample">Medição da frota inteira</option>
+    </select></label>
+    <div id="rateFields"></div>
+    <div class="fleetCell receiver">${art('catcher')}
+      <label>Receptores de cápsulas<input type="number" id="catchers" min="1" max="9999" step="1" inputmode="numeric" placeholder="Automático" value="${f.receivers||''}"></label>
+      <button type="button" id="autoCatch" class="btn">Auto</button>
+    </div>
+    <label>Esteira padrão do projeto<select id="fleetTier">${options(project.mk)}</select></label>
+    <div id="forecast" aria-live="polite"></div>
+    <label>Aplicar ao mapa<select id="fleetAction">
+      <option value="input">${n?'Atualizar só a entrada de poeira':'Adicionar entrada ao mapa'}</option>
+      <option value="build">Dimensionar a fábrica inteira</option></select></label>
+    <label id="fleetTarget">Produto para venda<select id="fleetProduct">${kinds.slice(0,-1).map(k=>`<option value="${k}" ${k===product?'selected':''}>${T[k].name}</option>`).join('')}</select></label>
+    <div id="buildNote"></div>
+    <button class="btn primary" id="applyFleet">Aplicar frota</button></form>
+    ${button('help','Ver valores e fontes','data','btn wide')}`)
+  $('rateMode').value=f.mode
+  $('fleetAction').value=build||!project.nodes.length?'build':'input'
+  let data,plan
+  function fields(){
+    const mode=$('rateMode').value
+    if(mode==='peak'){
+      $('rateFields').innerHTML=note('Limite geométrico, com 0,1 kg/m², sem curvas, sobreposição ou pausas. J.O.O.N.A.S. até '+fmt(peak('j'))+' e R.O.N.I. até '+fmt(peak('r'))+' kg/min. A coleta real varia por setor.')
+    }else if(mode==='unit'){
+      $('rateFields').innerHTML='<div class="two">'+['j','r'].map(k=>field('measure'+k,ROBOTS[k].name+' · kg/min',f[k+'Rate']??'',1e6,'any',0.000001)).join('')+'</div>'+note('Use kg coletados ÷ minutos ÷ robôs do mesmo modelo, medidos sem acúmulo nos receptores.')
+    }else{
+      $('rateFields').innerHTML='<div class="two">'+field('measuredKg','Poeira recebida (kg)',f.kg??'',1e6,'any',0.000001)+field('minutes','Tempo (min)',f.minutes??'',1e6,'any',0.000001)+'</div>'+note('Meça toda a frota com saída livre. Para outra composição, repita o teste. A taxa das duas máquinas não pode ser deduzida de um único total.')
+    }
+  }
+  function preview(){
+    const build=$('fleetAction').value==='build',tier=+$('fleetTier').value
+    $('fleetTarget').hidden=!build
+    $('applyFleet').textContent=build?'Montar esta fábrica':'Aplicar frota'
+    $('buildNote').innerHTML=''
+    try{
+      const mode=$('rateMode').value
+      data={mode,j:+$('botsj').value,r:+$('botsr').value,receivers:+$('catchers').value}
+      if(mode==='unit')for(const k of ['j','r']){
+        $('measure'+k).disabled=!data[k]
+        if(data[k])data[k+'Rate']=+$('measure'+k).value
+      }
+      if(mode==='sample'){data.kg=+$('measuredKg').value;data.minutes=+$('minutes').value}
+      const m=collection(data,BELTS[tier-1])
+      $('forecast').innerHTML='<div class="summary">'+
+        line(modeName[mode],fmt(m.raw)+' kg/min')+
+        line('Saída por receptor',fmt(m.per)+' kg/min')+
+        line('Receptores necessários',fmt(m.minimum))+
+        line('Para a fábrica',fmt(m.available)+' kg/min')+'</div>'+
+        (m.blocked>EPS?note('Faltam '+(m.minimum-m.receivers)+' receptores para escoar mais '+fmt(m.blocked)+' kg/min.'):'')
+      plan=null
+      if(build){
+        plan=sizeFleet($('fleetProduct').value,data,tier,project.bonus)
+        const {totals:t}=solve(plan)
+        $('buildNote').innerHTML=line('Máquinas de produção',fmt(t.machines))+
+          line('Entradas da base',plan.nodes.at(-1).qty)+line('Receita '+(mode==='peak'?'teórica':'prevista'),cash(t.revenue)+'/min')+
+          note('Substitui o mapa atual. Use Desfazer para recuperar o anterior.')
+      }
+      $('applyFleet').disabled=false
+    }catch(err){
+      data=null;plan=null;$('forecast').textContent=err.message;$('applyFleet').disabled=true
+    }
+  }
+  $('fleetForm').oninput=e=>{
+    if(e.target===$('rateMode'))fields()
+    if(e.target.id.startsWith('bots')&&$('measuredKg'))$('measuredKg').value=''
+    preview()
+  }
+  $('autoCatch').onclick=()=>{$('catchers').value='';preview()}
+  $('fleetForm').onsubmit=e=>{
+    e.preventDefault();preview();if(!data)return
+    if(plan){replace(plan);return}
+    const tier=+$('fleetTier').value
+    dialog.close()
+    if(n)edit(()=>{n.fleet=data;project.mk=tier})
+    else addNode('dust',null,null,{fleet:data,tier})
+  }
+  fields();preview()
+}
+function speedDialog(){
+  const issues=result.transport.issues
+  modal('Esteiras e entradas',`<form id="speedForm">
+    <label>Nível padrão<select id="defaultTier">${options(project.mk)}</select></label>
+    <label class="toggle"><input id="allTiers" type="checkbox">Usar este nível também nos trechos personalizados</label>
+    <div class="summary" id="beltPreview"></div>
+    <button class="btn primary">Aplicar nível</button></form>
+    <h3>Trechos atuais</h3>`+
+    (result.links.length?result.links.map(e=>{
+      const name=t=>t.type==='dust'&&t.fleet?'Frota':T[t.type].title
+      return `<button class="road ${e.blocked?'limited':''}" data-do="road:${edgeKey(e)}">
+        ${art('belt')}<span><b>${name(node(e.from))} → ${name(node(e.to))}</b>
+        <small>${e.lanes}× ${mk(e.tier)} · ${fmt(e.items)} / ${fmt(e.speed*e.lanes)} itens/min</small>
+        ${e.blocked?'<em>Para o fluxo livre · '+e.minimum+' esteiras</em>':''}</span>${icon('right')}</button>`
+    }).join(''):note('Conecte dois equipamentos para verificar a vazão.'))+
+    (issues.length?button('layout','Ver gargalos e ajustar','balance','btn wide'):'')+
+    note('Cada entrada recebe uma esteira final. O limite é por item. Um bloco de 2 kg ocupa o mesmo espaço que uma cápsula de 1 kg.'))
+  const getPlan=()=>{
+    const p=structuredClone(project)
+    p.mk=+$('defaultTier').value
+    if($('allTiers').checked){
+      p.edges.forEach(e=>delete e.mk)
+      p.nodes.forEach(n=>delete n.intakeMk)
+    }
+    return p
+  }
+  const preview=()=>{
+    try{
+      const {totals:t,transport:g}=solve(getPlan())
+      $('beltPreview').innerHTML=line('Saída prevista',fmt(t.sold)+' kg/min')+line('Limites de transporte',g.issues.length)+
+        line('Receita'+(t.peak?' teórica':''),cash(t.revenue)+'/min')
+      $('speedForm').querySelector('button').disabled=false
+    }catch(err){$('beltPreview').textContent=err.message;$('speedForm').querySelector('button').disabled=true}
+  }
+  $('speedForm').oninput=preview
+  $('speedForm').onsubmit=e=>{e.preventDefault();const p=getPlan();dialog.close();edit(()=>project=p)}
+  preview()
+}
+function dataDialog(){
+  const source=(url,label)=>`<a target="_blank" rel="noopener noreferrer" href="${url}">${label} ↗</a>`
+  modal('Valores do jogo',note('Referência 1.1.1 · conferência em 20/12/2026. Potência em plena carga, sem custo de energia. Valores de venda abaixo sem bônus.')+
+    '<h3>Receitas de produção</h3>'+kinds.filter(isMachine).map(k=>{
+      const t=T[k]
+      const input=Object.entries(t.inputs).map(([type,qty])=>qty+' kg de '+T[type].name.toLowerCase()).join(' + ')
+      return `<div class="datum">${art(k)}<div><b>${t.title} · ${t.seconds} s · ${t.kw} kW</b><small>${input} → ${t.batch} kg de ${t.name.toLowerCase()}</small></div></div>`
+    }).join('')+
+    note('Britadeira I e II representam as duas receitas da mesma britadeira. A fornalha consome 3 kg e entrega 2 kg.')+
+    '<h3>Venda por kg · peso de cada item</h3>'+kinds.slice(0,-1).map(k=>line(T[k].name+' · '+T[k].weight+' kg',cash(T[k].price))).join('')+
+    note('Contratos de mercado somam 6% por nível, até 18%. A bolsa lunar acrescenta 10 pontos percentuais, chegando a 28%.')+
+    '<h3>Esteiras · itens por minuto</h3><div class="tierList">'+BELTS.map((v,i)=>line(mk(i+1),v)).join('')+'</div>'+
+    '<h3>Coleta e armazenamento</h3>'+
+    Object.values(ROBOTS).map(t=>line(t.name,fmt(t.width)+' m × '+fmt(t.speed)+' m/s · '+t.bin+' kg')).join('')+
+    line('Receptor',RECEIVER.bin+' kg · 1 kg / '+fmt(RECEIVER.interval)+' s')+
+    note('A largura multiplicada pela velocidade fornece a área nominal. O pico calcula essa área por minuto × '+fmt(MAX_DENSITY)+' kg/m², sem perdas. Nenhuma taxa fixa em kg/min foi confirmada para os dois robôs. Para a produção real, use uma medição do seu save.')+
+    note('A saída do receptor usa o intervalo publicado pela Wikily, limitada por uma esteira padrão por receptor. Os cálculos usam médias contínuas com divisão ideal entre as máquinas. Não simulam posição, curvas, atrasos, estoque intermediário ou bloqueios causados pela distribuição física.')+
+    '<h3>Referências</h3><div class="sources refs">'+[
+      ['https://steamcommunity.com/app/5335510/allnews/','Atualizações da Steam'],
+      ['https://wikily.gg/moon-sweepers/materials','Pesos e receitas'],
+      ['https://indiegameswikis.com/moon-sweepers/production/','Produção e preços'],
+      ['https://wikily.gg/moon-sweepers/selling-and-income','Vendas e bônus'],
+      ['https://indiegameswikis.com/moon-sweepers/robots/','Robôs e esteiras'],
+      ['https://wikily.gg/moon-sweepers/joonas-robots/j-o-o-n-a-s','Poeira por área'],
+      ['https://wikily.gg/moon-sweepers/machines/capsule-catcher','Receptores']
+    ].map(a=>source(...a)).join('')+'</div>')
+}
+function transportSummary(){
+  const {issues,freeRevenue,freeSold}=result.transport
+  if(!issues.length)return ''
+  return '<h3>Gargalos de transporte</h3>'+issues.map(issue=>{
+    if(typeof issue==='number'){
+      const n=result.by[issue]
+      return `<button class="alertRow" data-do="show:${n.id}">${icon('alert')}<span><b>Ponto de venda · ${mk(n.finalMk)}</b>${n.minimum} entradas necessárias para ${fmt(n.request)} itens/min. Há ${n.qty}.</span>${icon('right')}</button>`
+    }
+    const e=result.links.find(l=>edgeKey(l)===issue)
+    return `<button class="alertRow" data-do="road:${issue}">${icon('alert')}<span><b>${T[e.type].name} · ${e.lanes}× ${mk(e.tier)}</b>${fmt(e.physical)} kg/min de capacidade para ${fmt(e.request)} kg/min. Use ${e.minimum} esteiras${e.bestTier?' ou '+mk(e.bestTier):''}.</span>${icon('right')}</button>`
+  }).join('')+note('Com esses trechos e entradas ampliados, a simulação permite '+fmt(freeSold)+' kg/min vendidos e '+cash(freeRevenue)+'/min. Limites manuais são mantidos.')+
+    button('belt','Ajustar esteiras e entradas','relieve','btn primary wide')
+}
+function fixTransport(){
+  const snapshot=result
+  dialog.close()
+  edit(()=>{
+    for(const e of project.edges){
+      const info=snapshot.links.find(l=>edgeKey(l)===edgeKey(e))
+      if(info.blocked)e.lanes=info.minimum
+    }
+    for(const n of project.nodes)if(n.type==='sale'&&snapshot.by[n.id].blocked)n.qty=snapshot.by[n.id].minimum
+  })
+}
+function inventory(){
+  const t=result.totals,rows=[]
+  function row(image,name,qty,sub,act){
+    if(!qty)return
+    rows.push(`<button class="road" data-do="${act}">${art(image)}<span><b>${name}</b><small>${sub}</small></span><strong>×${fmt(qty)}</strong></button>`)
+  }
+  for(const n of Object.values(result.by)){
+    if(n.fleet){
+      for(const k of ['j','r'])row(ROBOTS[k].art,ROBOTS[k].name,n.fleet[k],modeName[n.fleet.mode],'fleet:'+n.id)
+      row('catcher','Receptor',n.fleetData.receivers,fmt(n.fleetData.per)+' kg/min por saída · '+mk(project.mk),'fleet:'+n.id)
+    }else row(n.type,T[n.type].title,n.type==='dust'?1:n.qty,n.type==='sale'?fmt(n.items)+' itens/min · '+mk(n.finalMk):fmt(n.output)+' kg/min · '+T[n.type].name,'show:'+n.id)
+  }
+  modal('Lista de montagem',line('Robôs e receptores',fmt(t.robots)+' + '+fmt(t.receivers))+
+    line('Máquinas de produção',fmt(t.machines))+line('Esteiras entre grupos',fmt(t.lanes))+
+    line('Entradas da base',fmt(project.nodes.reduce((s,n)=>s+(n.type==='sale'?n.qty:0),0)))+
+    '<h3>Equipamentos</h3>'+rows.join('')+'<h3>Ligações</h3>'+
+    result.links.map(e=>`<button class="road ${e.blocked?'limited':''}" data-do="road:${edgeKey(e)}">${art('belt')}<span><b>${T[e.type].name} → ${T[node(e.to).type].title}</b><small>${mk(e.tier)} · ${fmt(e.items)} itens/min</small></span><strong>×${e.lanes}</strong></button>`).join('')+
+    note('As quantidades de esteiras indicam linhas paralelas entre grupos. A divisão entre máquinas e o comprimento de cada trecho dependem do seu terreno.')+button('help','Valores e fontes','data','btn wide'))
+}
+
+function sizeDialog(key='refined',mode='dust',amount=Math.ceil(result.totals.dust)||300){
   modal('Dimensionar uma linha',`<form id="sizing">
     <label>Produto para venda<select id="product">${kinds.slice(0,-1).map(t=>`<option value="${t}" ${t===key?'selected':''}>${T[t].name}</option>`).join('')}</select></label>
     <label>Calcular a partir de<select id="basis"><option value="dust">Poeira disponível (kg/min)</option><option value="output">Saída desejada (kg/min)</option><option value="machines">Quantidade de máquinas finais</option></select></label>
     ${field('amount','Quantidade',amount,1000000)}
+    <label>Esteira da linha<select id="sizingTier">${options(project.mk)}</select></label>
     <div id="estimate"></div>
     <button id="generate" class="btn primary">Montar esta linha</button></form>`+
     note('O modelo substitui o mapa atual. Use Desfazer para voltar. As quantidades são arredondadas para cima e podem deixar capacidade livre.'))
@@ -461,12 +732,12 @@ function sizeDialog(key='refined',mode='dust',amount=result.totals.dust||300){
     machineOption.textContent=isMachine(k)?'Máquinas finais · '+T[k].title:'Quantidade de máquinas finais'
     if(!isMachine(k)&&$('basis').value==='machines')$('basis').value='dust'
     try{
-      plan=sizeLine(k,+$('amount').value,$('basis').value,project.mk,project.bonus)
+      plan=sizeLine(k,+$('amount').value,$('basis').value,+$('sizingTier').value,project.bonus)
       const {totals}=solve(plan)
       $('estimate').innerHTML='<div class="summary">'+line('Poeira necessária',fmt(totals.dust)+' kg/min')+
         line('Saída de '+T[k].name.toLowerCase(),fmt(totals.sold)+' kg/min')+
         line('Receita por minuto',cash(totals.revenue))+'</div>'+
-        '<h3>Equipamentos · '+mk(project.mk)+'</h3>'+
+        '<h3>Equipamentos · '+mk(plan.mk)+'</h3>'+
         plan.nodes.slice(1).map(n=>line(n.type==='sale'?'Entradas da base':T[n.type].title,fmt(n.qty))).join('')+
         line('Esteiras entre grupos',fmt(plan.edges.reduce((s,e)=>s+e.lanes,0)))+
         (totals.spare>EPS?note('Sobram '+fmt(totals.spare)+' kg/min devido ao arredondamento da entrada de poeira.'):'')
@@ -481,29 +752,32 @@ function sizeDialog(key='refined',mode='dust',amount=result.totals.dust||300){
 }
 
 function models(){
-  modal('Modelos de fábrica',button('settings','Dimensionar pela coleta ou pelas máquinas','size','btn primary wide')+note('Abra uma linha pronta para editar. Use Desfazer para recuperar o mapa anterior.')+
+  modal('Modelos de fábrica',button('layout','Dimensionar pela frota','fleetBuild','btn wide')+button('settings','Dimensionar pela coleta ou pelas máquinas','size','btn primary wide')+note('Abra uma linha pronta para editar. Use Desfazer para recuperar o mapa anterior.')+
    '<div class="modelList">'+Object.entries(templates).map(([key,name])=>{
-     const t=solve(preset(key)).totals
+     const t=solve({...preset(key),mk:project.mk,bonus:project.bonus}).totals
      return `<button data-do="model:${key}">${key==='empty'?icon('plus'):art(key)}<span><b>${name}</b><small>${key==='empty'?'Começar do zero':fmt(t.dust)+' kg/min de poeira · '+fmt(t.sold)+' kg/min vendidos'}</small></span>${icon('right')}</button>`
    }).join('')+'</div>')
 }
 function balance(){
   const t=result.totals,alerts=diagnose()
   const loss=Math.max(0,t.dust-t.sold-t.spare)
-  modal('Balanço da fábrica',line('Poeira disponível',fmt(t.dust)+' kg/min')+line('Perda na fornalha',fmt(loss)+' kg/min')+
+  modal('Balanço da fábrica',transportSummary()+
+    (t.robots?line('Robôs / receptores',t.robots+' / '+t.receivers)+line(t.peak?'Coleta com pico teórico':'Coleta total',fmt(t.raw)+' kg/min')+line('Retida antes da entrada',fmt(t.held)+' kg/min'):'')+
+    line('Poeira disponível',fmt(t.dust)+' kg/min')+line('Perda na fornalha',fmt(loss)+' kg/min')+
     line('Material sem destino',fmt(t.spare)+' kg/min')+line('Material vendido',fmt(t.sold)+' kg/min')+
     line('Máquinas de produção',t.machines)+line('Potência instalada',fmt(t.kw)+' kW')+
     line('Receita por minuto',cash(t.revenue))+line('Receita por hora',cash(t.revenue*60))+
-    '<h3>Diagnóstico</h3>'+(alerts.length?alerts.map(([id,msg])=>`<button class="alertRow" data-do="show:${id}">${icon('alert')}<span><b>${T[node(id).type].title}</b>${msg}</span>${icon('right')}</button>`).join(''):note(project.nodes.length?'Todos os grupos de produção estão abastecidos e não há sobras.':'Adicione equipamentos para começar.'))+
+    '<h3>Diagnóstico</h3>'+(alerts.length?alerts.map(([id,msg])=>`<button class="alertRow" data-do="show:${id}">${icon('alert')}<span><b>${T[node(id).type].title}</b>${msg}</span>${icon('right')}</button>`).join(''):note(result.transport.issues.length?'Veja os limites de transporte acima.':project.nodes.length?'Toda a coleta disponível chega à venda ou é consumida nas receitas. Capacidade livre por arredondamento é normal.':'Adicione equipamentos para começar.'))+
     note('Valores em regime contínuo, com energia integral. A receita é bruta, sem custos de construção ou eletricidade.')+
-    button('settings','Configurar simulação','settings','btn wide'))
+    button('grid','Lista de montagem','inventory','btn wide')+button('settings','Configurar simulação','settings','btn wide'))
 }
 function settings(){
   modal('Configurar simulação',`<form id="options"><label>Nível das esteiras<select id="tier">${BELTS.map((rate,i)=>`<option value="${i+1}" ${project.mk===i+1?'selected':''}>${mk(i+1)} · ${rate} itens/min</option>`).join('')}</select></label>
     <label>Bônus de venda<select id="bonus">${bonuses.map((rate,i)=>`<option value="${rate}" ${project.bonus===rate?'selected':''}>${['Sem bônus','Market Contracts I','Market Contracts II','Market Contracts III','Contratos III + Lunar Exchange'][i]} · +${rate}%</option>`).join('')}</select></label>
     <label class="toggle"><input type="checkbox" id="motion" ${stage.classList.contains('static')?'':'checked'}>Animar o fluxo de materiais</label>
     <button class="btn primary wide">Aplicar ajustes</button></form>
-    <h3>Valores de venda por kg</h3><div id="prices"></div>`+note('Receitas de referência do Moon Sweepers 1.1.1. A venda por kg já considera o bônus selecionado. Cada esteira e cada entrada da base usam o nível acima.')+
+    <h3>Valores de venda por kg</h3><div id="prices"></div>`+note('Receitas de referência do Moon Sweepers 1.1.1. A venda por kg já considera o bônus selecionado. O nível padrão vale para os receptores e as ligações sem personalização.')+
+    button('help','Conferir valores do jogo','data','btn wide')+'<br><br>'+
     '<div class="sources"><a target="_blank" rel="noopener" href="https://wikily.gg/moon-sweepers/materials">Materiais e receitas ↗</a><a target="_blank" rel="noopener" href="https://wikily.gg/moon-sweepers/selling-and-income">Vendas e bônus ↗</a></div>')
   const prices=()=>$('prices').innerHTML=kinds.slice(0,-1).map(k=>line(T[k].name+' · '+T[k].weight+' kg/un.',cash(T[k].price*(1+$('bonus').value/100)))).join('')
   prices();$('bonus').onchange=prices
@@ -517,6 +791,7 @@ function settings(){
 }
 function help(){
   modal('Como usar o Moonflow',`<div class="guide">
+    <b>Coleta e esteiras</b><p>Em Frota, informe os robôs, o método e os receptores. Aplique apenas à entrada ou monte a fábrica para o produto escolhido. O pico teórico é um limite de área, sujeito à densidade de poeira. Um toque na ligação permite alterar a esteira daquele trecho. Vermelho indica onde ampliar o transporte, amarelo indica 100% de uso. A lista de montagem mostra todas as quantidades.</p>
     <b>1. Monte a linha</b><p>Arraste um equipamento para o mapa ou toque para adicionar. Cada bloco pode agrupar várias máquinas. Use − e + ou toque no bloco para digitar uma quantidade.</p>
     <b>2. Conecte as portas</b><p>Arraste do conector de saída para a entrada de outra máquina. Também dá para tocar em um conector e depois no destino iluminado. A prensa usa areia e poeira. A fornalha usa areia e pedra.</p>
     <b>3. Ajuste o consumo</b><p>Abra cada grupo para ver a entrada real, a demanda e quanto falta. Toque na vazão de uma ligação para limitar o fluxo ou adicionar esteiras paralelas.</p>
@@ -538,7 +813,7 @@ function projectMenu(){
 }
 function share(){
   const url=new URL('/moon/',location.origin)
-  const slim=[project.name,project.mk,project.bonus,project.nodes.map(n=>[n.id,kinds.indexOf(n.type),n.qty,n.x,n.y,+n.rev,n.mx,n.my,+n.mrev]),project.edges.map(e=>[e.from,e.to,e.lanes,e.cap])]
+  const slim=[project.name,project.mk,project.bonus,project.nodes.map(n=>[n.id,kinds.indexOf(n.type),n.qty,n.x,n.y,+n.rev,n.mx,n.my,+n.mrev,n.fleet??null,n.intakeMk??null]),project.edges.map(e=>[e.from,e.to,e.lanes,e.cap,e.mk??null])]
   const bytes=new TextEncoder().encode(JSON.stringify(slim))
   url.hash='m1='+btoa(String.fromCharCode(...bytes)).replaceAll('/','_').replaceAll('+','-')
   modal('Compartilhar projeto',note('O link abre uma cópia da sua fábrica com os equipamentos, ligações e configurações atuais.')+
@@ -546,11 +821,12 @@ function share(){
    button('copy','Copiar link','copy','btn primary wide')+button('download','Exportar projeto (.json)','export','btn wide'))
 }
 function incoming(){
+  if(location.hash==='#frota'){fleetDialog(null,true);history.replaceState(null,'',location.pathname);return}
   if(!location.hash.startsWith('#m1='))return
   try{
     const bytes=Uint8Array.from(atob(location.hash.slice(4).replaceAll('_','/').replaceAll('-','+')),c=>c.charCodeAt(0))
     const [name,mk,bonus,nodes,edges]=JSON.parse(new TextDecoder().decode(bytes))
-    const p={version:1,name,mk,bonus,nodes:nodes.map(([id,i,qty,x,y,rev,mx,my,mrev])=>({id,type:kinds[i],qty,x,y,rev:!!rev,mx,my,mrev:!!mrev})),edges:edges.map(([from,to,lanes,cap])=>({from,to,lanes,cap}))}
+    const p={version:1,name,mk,bonus,nodes:nodes.map(([id,i,qty,x,y,rev,mx,my,mrev,fleet,intakeMk])=>({id,type:kinds[i],qty,x,y,rev:!!rev,mx,my,mrev:!!mrev,fleet,intakeMk})),edges:edges.map(([from,to,lanes,cap,mk])=>({from,to,lanes,cap,mk}))}
     if(!valid(p))throw Error()
     if(stored&&localStorage.getItem(storage)&&JSON.stringify(p)!==JSON.stringify(project)){
       modal('Abrir projeto compartilhado?',note('“'+esc(name)+'” vai substituir a fábrica salva neste navegador. Você pode desfazer a troca ou exportar a fábrica atual primeiro.')+button('download','Exportar fábrica atual','export','btn wide')+'<button id="acceptLink" class="btn primary wide">Abrir cópia</button>')
@@ -587,8 +863,19 @@ dialog.onclick=async e=>{
   if(a==='settings')settings()
   if(a==='size')sizeDialog()
   if(a==='help')help()
+  if(a==='inventory')inventory()
+  if(a==='fleetBuild')fleetDialog(null,true)
+  if(a==='balance')balance()
+  if(a==='relieve')fixTransport()
+  if(a==='data')dataDialog()
+  if(a.startsWith('fleet:'))fleetDialog(node(a.slice(6)))
+  if(a.startsWith('road:')){dialog.close();select(a.slice(5))}
   if(a.startsWith('show:')){dialog.close();select(+a.split(':')[1])}
-  if(a.startsWith('model:'))replace(preset(a.split(':')[1]))
+  if(a.startsWith('model:')){
+    const p=preset(a.split(':')[1])
+    p.mk=project.mk;p.bonus=project.bonus
+    replace(p)
+  }
   if(a==='copy'){
     const input=$('shareUrl')
     input.select()
@@ -762,6 +1049,8 @@ $('stations').onclick=e=>{
     else{select(null);wire={id:n.id,port};highlight()}
   }
   if(action==='dec'&&n.qty>1)changeQty(n,n.qty-1)
+  if(action==='fleet')fleetDialog(n)
+  if(n.fleet&&/^(add|remove)-[jrc]$/.test(action))adjustFleet(n,action.at(-1),action.startsWith('add')?1:-1)
   if(action==='inc')changeQty(n,n.qty+1)
   if(action==='inspect')select(n.id)
 }
@@ -788,7 +1077,10 @@ $('share').onclick=share
 $('project').onclick=projectMenu
 $('balance').onclick=balance
 $('stats').onclick=balance
-$('config').onclick=$('speed').onclick=settings
+$('config').onclick=settings
+$('speed').onclick=speedDialog
+$('fleet').onclick=()=>fleetDialog()
+$('inventory').onclick=inventory
 $('arrange').onclick=arrange
 $('models').onclick=models
 $('start').onclick=()=>addNode('dust')

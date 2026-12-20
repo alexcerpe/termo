@@ -1,3 +1,4 @@
+import {collection,validFleet} from './fleet.mjs'
 // Quantities are kg/min inside the network, including edges. Belt capacity is items/min.
 export const BELTS = [30,60,90,120,180,240,300,480]
 export const TYPES = {
@@ -27,12 +28,15 @@ export function valid(p){
     if(!n||!integer(n.id)||map.has(n.id)||!kinds.includes(n.type)||!integer(n.qty,n.type==='dust'?1000000:9999)
       ||![n.x,n.y,n.mx,n.my].every(v=>Number.isFinite(v)&&Math.abs(v)<=50000)
       ||typeof n.rev!=='boolean'||typeof n.mrev!=='boolean')return false
+    if(n.fleet!=null&&(n.type!=='dust'||!validFleet(n.fleet)))return false
+    if(n.intakeMk!=null&&(n.type!=='sale'||!integer(n.intakeMk,8)))return false
     map.set(n.id,n)
   }
   const seen=new Set()
   for(const e of p.edges){
     if(!e||!compatible(map.get(e.from),map.get(e.to))||seen.has(edgeKey(e))||!integer(e.lanes,999)
       ||(e.cap!==null&&!(Number.isFinite(e.cap)&&e.cap>0&&e.cap<=1000000)))return false
+    if(e.mk!=null&&!integer(e.mk,8))return false
     seen.add(edgeKey(e))
   }
   return true
@@ -100,15 +104,20 @@ function maximize(rows,objective){
   }
   throw Error('Não foi possível equilibrar a rede')
 }
-export function solve(p){
+function runNetwork(p,unlimited=false){
   if(!valid(p))throw Error('Projeto inválido')
   const by={},rows=[],objective=p.edges.map(()=>0)
   const belt=BELTS[p.mk-1],multiplier=1+p.bonus/100
-  const totals={dust:0,sold:0,items:0,revenue:0,kw:0,machines:0,spare:0}
+  const totals={robots:0,receivers:0,held:0,raw:0,peak:false,lanes:0,dust:0,sold:0,items:0,revenue:0,kw:0,machines:0,spare:0}
   for(const n of p.nodes){
     const t=TYPES[n.type],maker=isMachine(n.type)
-    const capacity=(maker?t.rate:n.type==='sale'?belt:1)*n.qty
-    const info=by[n.id]={...n,capacity,need:{},got:{},ins:[],outs:[],output:0,used:0,revenue:0,items:0,spare:0}
+    const fleetData=n.fleet?collection(n.fleet,belt):null
+    // Each base input is fed by one last belt, which can be a different tier
+    // after a merger. By default use the fastest connected tier.
+    const incoming=p.edges.filter(e=>e.to===n.id).map(e=>e.mk??p.mk)
+    const finalMk=n.intakeMk??(incoming.length?Math.max(...incoming):p.mk)
+    const capacity=fleetData?fleetData.available:(maker?t.rate:n.type==='sale'?BELTS[finalMk-1]:1)*n.qty
+    const info=by[n.id]={...n,fleetData,finalMk,capacity,need:{},got:{},ins:[],outs:[],output:0,used:0,revenue:0,items:0,spare:0}
     if(maker){
       totals.kw+=t.kw*n.qty;totals.machines+=n.qty
       info.index=objective.length
@@ -119,19 +128,27 @@ export function solve(p){
         info.need[k]=capacity*v/t.batch;info.got[k]=0
       }
     }
-    if(n.type==='dust')totals.dust+=capacity
+    if(n.type==='dust'){
+      totals.dust+=capacity;totals.raw+=fleetData?.raw??capacity
+      if(fleetData){
+        totals.robots+=n.fleet.j+n.fleet.r;totals.receivers+=fleetData.receivers
+        totals.held+=fleetData.blocked;totals.peak||=n.fleet.mode==='peak'
+      }
+    }
   }
   const links=p.edges.map((e,i)=>{
     const a=by[e.from],b=by[e.to],t=TYPES[a.type]
-    const limit=Math.min(e.lanes*belt*t.weight,e.cap??Infinity)
+    const tier=e.mk??p.mk,speed=BELTS[tier-1],physical=e.lanes*speed*t.weight
+    const limit=Math.min(physical,e.cap??Infinity)
+    totals.lanes+=e.lanes
     a.outs.push(i);b.ins.push(i)
-    rows.push([[[i,1]],limit])
+    if(!unlimited||e.cap!=null)rows.push([[[i,1]],unlimited?e.cap:limit])
     if(b.type==='sale')objective[i]=t.price*1000
-    return {...e,type:a.type,limit}
+    return {...e,type:a.type,tier,speed,physical,limit}
   })
   for(const n of Object.values(by)){
     if(n.type==='sale'){
-      rows.push([n.ins.map(i=>[i,1/TYPES[links[i].type].weight]),n.capacity])
+      if(!unlimited)rows.push([n.ins.map(i=>[i,1/TYPES[links[i].type].weight]),n.capacity])
       continue
     }
     const outgoing=n.outs.map(i=>[i,1])
@@ -165,10 +182,42 @@ export function solve(p){
   return {by,links,totals,belt,multiplier}
 }
 
+// A belt at exactly 100% is not necessarily a bottleneck. For comparison
+// keep the same inputs, recipes and user limits and relax only transport.
+export function solve(p){
+  const actual=runNetwork(p)
+  const full=actual.links.some(e=>e.rate>=e.physical-1e-6)||
+    Object.values(actual.by).some(n=>n.type==='sale'&&n.load>=1-1e-6)
+  const free=full?runNetwork(p,true):actual
+  const issues=[]
+  const required=(a,b)=>Math.max(1,Math.ceil(a/b-1e-8))
+  const more=free.totals.revenue>actual.totals.revenue+1e-6||
+    Object.values(actual.by).some(n=>isMachine(n.type)&&free.by[n.id].output>n.output+1e-6)
+  for(const [i,e] of actual.links.entries()){
+    const weight=TYPES[e.type].weight
+    e.items=e.rate/weight
+    e.fill=e.rate/e.physical
+    e.request=Math.max(e.rate,more?free.links[i].rate:0)
+    e.minimum=required(e.request,weight*e.speed)
+    e.bestTier=BELTS.findIndex(v=>v*weight*e.lanes>=e.request-1e-6)+1
+    e.blocked=e.request>e.physical+1e-6
+    if(e.blocked)issues.push(edgeKey(e))
+  }
+  for(const n of Object.values(actual.by)){
+    if(n.type!=='sale')continue
+    n.request=Math.max(n.items,more?free.by[n.id].items:0)
+    n.minimum=required(n.request,BELTS[n.finalMk-1])
+    n.blocked=n.minimum>n.qty
+    if(n.blocked)issues.push(n.id)
+  }
+  actual.transport={issues,freeRevenue:free.totals.revenue,freeSold:free.totals.sold}
+  return actual
+}
+
 // Walk the recipe graph backwards. All contributions must be added before
 // rounding, because glass and stone share the same sand supply.
 export function sizeLine(product,amount,mode='dust',mk=8,bonus=28){
-  if(!kinds.slice(0,-1).includes(product)||!Number.isInteger(amount)||amount<1)throw Error('Escolha uma quantidade inteira positiva.')
+  if(!kinds.slice(0,-1).includes(product)||!Number.isFinite(amount)||amount<=0||(mode!=='fleet'&&!Number.isInteger(amount)))throw Error('Escolha uma quantidade inteira positiva.')
   const p=preset(product),belt=BELTS[mk-1]
   p.bonus=bonus;p.mk=mk
   const productNode=p.nodes.at(-2)
@@ -184,7 +233,7 @@ export function sizeLine(product,amount,mode='dust',mk=8,bonus=28){
       flows.set(e,r)
     }
   }
-  const ratio=mode==='dust'?amount/demand[1]:1
+  const ratio=(mode==='dust'||mode==='fleet')?amount/demand[1]:1
   const up=v=>Math.max(1,Math.ceil(v-1e-8))
   const sold=target*ratio,ports=up(sold/TYPES[product].weight/belt)
   for(const n of p.nodes){
@@ -196,5 +245,12 @@ export function sizeLine(product,amount,mode='dust',mk=8,bonus=28){
     if(mode==='output'&&e.to===p.nodes.at(-1).id)e.cap=sold
   }
   if(!valid(p))throw Error('Essa vazão ultrapassa os limites de uma linha. Divida em linhas menores.')
+  return p
+}
+
+export function sizeFleet(product,fleet,mk=8,bonus=28){
+  const data=collection(fleet,BELTS[mk-1])
+  const p=sizeLine(product,data.available,'fleet',mk,bonus)
+  p.nodes[0].fleet={...fleet}
   return p
 }
