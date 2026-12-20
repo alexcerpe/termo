@@ -1,0 +1,166 @@
+// Quantities are kg/min inside the network, including edges. Belt capacity is items/min.
+export const BELTS = [30,60,90,120,180,240,300,480]
+export const TYPES = {
+  dust: {title:'Entrada de poeira', name:'Poeira', color:'#c1cada', weight:1, price:1, kw:0},
+  sand: {title:'Câmara de pressão',name:'Areia',color:'#ffc352', weight:1,price:3,kw:10, seconds:12, batch:5, inputs:{dust:5}},
+  stone: {title:'Prensa de pedra',name:'Pedra',color:'#87b4ff', weight:2,price:7,kw:18,seconds:6,batch:2,inputs:{sand:1,dust:1}},
+  gravel:{title:'Britadeira I',name:'Brita',color:'#ff905c',weight:1,price:8,kw:15,seconds:6,batch:2,inputs:{stone:2}},
+  refined:{title:'Britadeira II',name:'Pedra lisa',color:'#48dfd6',weight:2,price:12,kw:15,seconds:8,batch:2,inputs:{gravel:2}},
+  glass: {title:'Fornalha',name:'Vidro',color:'#74d6ff',weight:2,price:10,kw:30,seconds:10,batch:2,inputs:{sand:1,stone:2}},
+  panel: {title:'Prensa de moldagem',name:'Painel de vidro',color:'#c596ff',weight:2,price:13,kw:25,seconds:15,batch:2,inputs:{glass:2}},
+  sale: {title:'Ponto de venda',name:'Venda',color:'#5fe2a1',kw:0}
+}
+for (const t of Object.values(TYPES)) if(t.seconds) t.rate=t.batch*60/t.seconds
+export const kinds=Object.keys(TYPES)
+export const bonuses=[0,6,12,18,28]
+export const isMachine=t=>!!TYPES[t]?.inputs
+export function compatible(a,b){
+  return !!a&&!!b&&a.type!=='sale'&&(b.type==='sale'||!!TYPES[b.type]?.inputs?.[a.type])
+}
+export const edgeKey=e=>e.from+'-'+e.to
+export function valid(p){
+  const integer=(v,m=1000000)=>Number.isInteger(v)&&v>0&&v<=m
+  if (!p||p.version!==1||typeof p.name!=='string'||p.name.length>70||!bonuses.includes(p.bonus)||!integer(p.mk,8))return false
+  if (!Array.isArray(p.nodes)||p.nodes.length>80||!Array.isArray(p.edges)||p.edges.length>160)return false
+  const map=new Map()
+  for(const n of p.nodes){
+    if(!n||!integer(n.id)||map.has(n.id)||!kinds.includes(n.type)||!integer(n.qty,n.type==='dust'?1000000:9999)
+      ||![n.x,n.y,n.mx,n.my].every(v=>Number.isFinite(v)&&Math.abs(v)<=50000)
+      ||typeof n.rev!=='boolean'||typeof n.mrev!=='boolean')return false
+    map.set(n.id,n)
+  }
+  const seen=new Set()
+  for(const e of p.edges){
+    if(!e||!compatible(map.get(e.from),map.get(e.to))||seen.has(edgeKey(e))||!integer(e.lanes,999)
+      ||(e.cap!==null&&!(Number.isFinite(e.cap)&&e.cap>0&&e.cap<=1000000)))return false
+    seen.add(edgeKey(e))
+  }
+  return true
+}
+export const templates={refined:'Fábrica de pedra lisa',panel:'Painéis de vidro',glass:'Vidro lunar',gravel:'Linha de brita',stone:'Prensa de pedra',sand:'Produção de areia',dust:'Venda de poeira',empty:'Novo projeto'}
+export function preset(key='refined'){
+  const p={version:1,name:templates[key],bonus:28,mk:8,nodes:[],edges:[]}
+  if (key==='empty')return p
+  let chain=['dust','sand','stone',...(['glass','panel'].includes(key)?['glass','panel']:['gravel','refined'])]
+  chain=chain.slice(0,chain.indexOf(key)+1)
+  const glass=chain.includes('glass')
+  const amounts=glass?[180,5,6,10,15]:[300,6,15,15,20]
+  if(key==='sand')amounts[1]=12
+  chain.push('sale')
+  const cols=chain.length<4?chain.length:chain.length===4?2:3
+  chain.forEach((type,i)=>{
+    const rev=i>=cols,mrev=i%4>=2
+    p.nodes.push({id:i+1,type,qty:type==='sale'?1:amounts[i],
+      x:(rev?2*cols-1-i:i)*358,y:rev?302:0,rev,
+      mx:(mrev?1-i%2:i%2)*340,my:Math.floor(i/2)*282,mrev})
+    if(i)p.edges.push({from:i,to:i+1,lanes:1,cap:null})
+  })
+  if(chain.includes('stone'))p.edges.push({from:1,to:3,lanes:1,cap:null})
+  if(glass)p.edges.push({from:2,to:4,lanes:1,cap:null})
+  return p
+}
+
+// Primal simplex for x >= 0, Ax <= b. All b >= 0, so the all-off factory is feasible.
+// Bland pivot ordering avoids cycling on ties. One variable per link and processing group.
+function maximize(rows,objective){
+  const n=objective.length,m=rows.length,end=m+n,basis=[],table=[]
+  for(let i=0;i<m;i++){
+    const a=new Float64Array(end+1)
+    for(const [k,v] of rows[i][0])a[k]+=v
+    a[end]=rows[i][1];a[n+i]=1;basis.push(n+i);table.push(a)
+  }
+  const cost=new Float64Array(end+1)
+  objective.forEach((v,i)=>cost[i]=-v)
+  table.push(cost)
+  for(let step=0;step<20000;step++){
+    let col=0
+    while(col<end&&cost[col]>=-1e-8)col++
+    if(col===end){
+      const solution=new Float64Array(n)
+      basis.forEach((k,i)=>{if(k<n)solution[k]=Math.max(0,table[i][end])})
+      return solution
+    }
+    let row=-1,best=Infinity
+    for(let i=0;i<m;i++){
+      const a=table[i]
+      if(a[col]<=1e-9)continue
+      const ratio=a[end]/a[col]
+      if(ratio<best-1e-9||(Math.abs(ratio-best)<1e-9&&basis[i]<basis[row])){row=i;best=ratio}
+    }
+    if(row<0)throw Error('Rede sem limite de capacidade')
+    basis[row]=col
+    const pivot=table[row],div=pivot[col]
+    for(let j=0;j<=end;j++)pivot[j]/=div
+    for(let i=0;i<=m;i++)if(i!==row){
+      const a=table[i],v=a[col]
+      if(!v)continue
+      for(let j=0;j<=end;j++)a[j]-=v*pivot[j]
+      a[col]=0
+    }
+  }
+  throw Error('Não foi possível equilibrar a rede')
+}
+export function solve(p){
+  if(!valid(p))throw Error('Projeto inválido')
+  const by={},rows=[],objective=p.edges.map(()=>0)
+  const belt=BELTS[p.mk-1],multiplier=1+p.bonus/100
+  const totals={dust:0,sold:0,items:0,revenue:0,kw:0,machines:0,spare:0}
+  for(const n of p.nodes){
+    const t=TYPES[n.type],maker=isMachine(n.type)
+    const capacity=(maker?t.rate:n.type==='sale'?belt:1)*n.qty
+    const info=by[n.id]={...n,capacity,need:{},got:{},ins:[],outs:[],output:0,used:0,revenue:0,items:0,spare:0}
+    if(maker){
+      totals.kw+=t.kw*n.qty;totals.machines+=n.qty
+      info.index=objective.length
+      // Prefer actual sales. Secondary objective keeps open production lines previewable.
+      objective.push(1)
+      rows.push([[[info.index,1]],capacity])
+      for(const [k,v] of Object.entries(t.inputs)){
+        info.need[k]=capacity*v/t.batch;info.got[k]=0
+      }
+    }
+    if(n.type==='dust')totals.dust+=capacity
+  }
+  const links=p.edges.map((e,i)=>{
+    const a=by[e.from],b=by[e.to],t=TYPES[a.type]
+    const limit=Math.min(e.lanes*belt*t.weight,e.cap??Infinity)
+    a.outs.push(i);b.ins.push(i)
+    rows.push([[[i,1]],limit])
+    if(b.type==='sale')objective[i]=t.price*1000
+    return {...e,type:a.type,limit}
+  })
+  for(const n of Object.values(by)){
+    if(n.type==='sale'){
+      rows.push([n.ins.map(i=>[i,1/TYPES[links[i].type].weight]),n.capacity])
+      continue
+    }
+    const outgoing=n.outs.map(i=>[i,1])
+    if(n.type==='dust'){rows.push([outgoing,n.capacity]);continue}
+    rows.push([[...outgoing,[n.index,-1]],0])
+    for(const [type,amount] of Object.entries(n.need)){
+      const input=n.ins.filter(i=>links[i].type===type).map(i=>[i,1])
+      input.push([n.index,-amount/n.capacity])
+      // Equalities prevent a station consuming one ingredient without its counterpart.
+      rows.push([input,0],[input.map(([k,v])=>[k,-v]),0])
+    }
+  }
+  const x=maximize(rows,objective)
+  links.forEach((e,i)=>{
+    const a=by[e.from],b=by[e.to],t=TYPES[e.type]
+    e.rate=x[i];a.used+=x[i];b.got[a.type]=(b.got[a.type]||0)+x[i]
+    if(b.type==='sale'){
+      b.output+=x[i];b.revenue+=x[i]*t.price*multiplier;b.items+=x[i]/t.weight
+    }
+  })
+  for(const n of Object.values(by)){
+    if(n.type==='sale'){
+      totals.sold+=n.output;totals.revenue+=n.revenue;totals.items+=n.items
+      n.load=n.items/n.capacity
+    }else{
+      n.output=n.type==='dust'?n.capacity:x[n.index]
+      n.spare=Math.max(0,n.output-n.used);totals.spare+=n.spare
+      n.load=n.output/n.capacity
+    }
+  }
+  return {by,links,totals,belt,multiplier}
+}

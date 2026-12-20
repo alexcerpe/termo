@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#11141b">
+  <title>Moonflow • Simulador de fábricas do Moon Sweepers</title>
+  <meta name="description" content="Monte sua fábrica no Moon Sweepers. Conecte máquinas, dimensione as esteiras e calcule consumo, produção e receita por minuto.">
+  <link rel="icon" href="/moon/assets/moon.svg">
+  <link rel="stylesheet" href="/moon/styles.css">
+  <link rel="preload" as="font" type="font/ttf" href="/moon/assets/700.ttf" crossorigin>
+  <script type="module" src="/moon/app.mjs"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/moon/assets/moon.svg" alt="">Moonflow</div>
+  <button id="project" title="Gerenciar projeto"><span id="projectName">Fábrica de pedra lisa</span><i data-i="down"></i></button>
+  <span id="saved" title="Salvo neste navegador"><i data-i="cloud"></i><span>Salvo</span></span>
+  <div class="spacer"></div>
+  <div class="history">
+    <button class="icon" id="undo" aria-label="Desfazer" title="Desfazer (Ctrl Z)"><i data-i="undo"></i></button>
+    <button class="icon" id="redo" aria-label="Refazer" title="Refazer (Ctrl Shift Z)"><i data-i="redo"></i></button>
+  </div>
+  <button class="btn" id="models" title="Modelos" aria-label="Modelos"><i data-i="grid"></i><span>Modelos</span></button>
+  <button class="btn primary" id="share" title="Compartilhar projeto" aria-label="Compartilhar projeto"><i data-i="share"></i><span>Compartilhar</span></button>
+</header>
+<main>
+  <aside id="sidebar">
+    <div class="sideTitle"><h1>Equipamentos</h1><button class="icon" id="collapse" aria-label="Recolher equipamentos" title="Recolher equipamentos"><i data-i="sidebar"></i></button></div>
+    <div id="palette"></div>
+    <button id="help"><i data-i="help"></i>Como usar<i data-i="right"></i></button>
+  </aside>
+  <div id="workspace">
+    <section id="stats" aria-label="Indicadores da fábrica"></section>
+    <div id="stage">
+      <div id="sky"></div>
+      <div id="dots"></div>
+      <div id="camera">
+        <svg id="belts" viewBox="0 0 1 1" width="1" height="1"></svg>
+        <div id="stations"></div>
+      </div>
+      <div id="empty" hidden><img src="/moon/assets/dust.webp" alt=""><h2>Comece com a poeira</h2><p>Arraste equipamentos para o mapa ou escolha um modelo de produção.</p><button class="primary btn" id="start">Adicionar entrada</button></div>
+      <div class="overlay left">
+        <button class="float icon" id="expand" aria-label="Mostrar equipamentos"><i data-i="sidebar"></i></button>
+        <button class="float" id="balance" title="Ver balanço de materiais"></button>
+      </div>
+      <div class="overlay right">
+        <button class="float" id="arrange" aria-label="Organizar mapa" title="Organizar mapa"><i data-i="layout"></i><span>Organizar</span></button>
+        <button class="float icon" id="config" aria-label="Configurar simulação" title="Configurar simulação"><i data-i="settings"></i></button>
+      </div>
+      <div class="tools float">
+        <button class="icon" id="minus" aria-label="Diminuir zoom" title="Diminuir zoom"><i data-i="minus"></i></button>
+        <button id="zoom" aria-label="Redefinir zoom" title="Voltar a 100%">100%</button>
+        <button class="icon" id="plus" aria-label="Aumentar zoom" title="Aumentar zoom"><i data-i="plus"></i></button>
+        <button class="icon" id="fit" title="Enquadrar fábrica (F)" aria-label="Enquadrar fábrica"><i data-i="fit"></i></button>
+      </div>
+      <button class="btn primary" id="add"><i data-i="plus"></i>Equipamentos</button>
+      <div class="bottomRight">
+        <button class="float icon" id="mobileHelp" aria-label="Como usar"><i data-i="help"></i></button>
+        <button class="float" id="speed" title="Configurar esteiras"></button>
+        <button class="float icon" id="full" title="Alternar tela cheia" aria-label="Alternar tela cheia"><i data-i="full"></i></button>
+      </div>
+      <button id="linkHint" hidden></button>
+      <section id="inspector" hidden aria-label="Detalhes"></section>
+    </div>
+  </div>
+</main>
+<div id="toast" role="status" hidden></div>
+<dialog id="dialog" aria-labelledby="dialogTitle"></dialog>
+<input id="file" type="file" accept=".json,application/json" hidden>
+<noscript>Ative o JavaScript para montar uma fábrica.</noscript>
+</body>
+</html>

@@ -1,0 +1,750 @@
+import {BELTS,TYPES as T,kinds,edgeKey,compatible,isMachine,bonuses,preset,templates,solve,valid} from './engine.mjs'
+import {icon} from './icons.mjs'
+
+const $=id=>document.getElementById(id)
+const all=(selector,root=document)=>Array.from(root.querySelectorAll(selector))
+all('[data-i]').forEach(el=>el.outerHTML=icon(el.dataset.i))
+const esc=v=>String(v).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt()+';')
+const round=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:2})
+const currency=new Intl.NumberFormat('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})
+const fmt=v=>round.format(v),cash=v=>'R$ '+currency.format(v)
+const mk=n=>'MK '+['I','II','III','IV','V','VI','VII','VIII'][n-1]
+const art=type=>'<img draggable="false" alt="" src="/moon/assets/'+type+'.webp">'
+const button=(i,label,action,cls='icon')=>`<button class="${cls}" title="${label}" aria-label="${label}" data-do="${action}">${icon(i)}${cls==='icon'?'':label}</button>`
+const color=t=>'style="--c:'+T[t].color+'"'
+const W=224,H=184,MID=88,EPS=1e-6
+const storage='moongraph.v1',stage=$('stage'),inspector=$('inspector'),dialog=$('dialog')
+let project=preset(),result,selected=null,wire=null,drag=null
+let scale=1,tx=0,ty=0,portrait=false,autoFit=true,timer,stored=true
+let backwards=[],forwards=[]
+const node=id=>project.nodes.find(n=>n.id===Number(id))
+const card=id=>$('n'+id)
+const pos=n=>portrait?{x:n.mx,y:n.my,rev:n.mrev}:n
+function locate(n,x,y){if(portrait){n.mx=x;n.my=y}else{n.x=x;n.y=y}}
+function notify(text){
+  clearTimeout(timer)
+  $('toast').textContent=text;$('toast').hidden=false
+  timer=setTimeout(()=>$('toast').hidden=true,3100)
+}
+function save(){
+  try{localStorage.setItem(storage,JSON.stringify(project));stored=true}
+  catch{stored=false}
+  $('saved').title=stored?'Salvo neste navegador':'Sem armazenamento disponível. Exporte seu projeto.'
+  $('saved').innerHTML=icon(stored?'cloud':'alert')+'<span>'+(stored?'Salvo':'Sem salvar')+'</span>'
+}
+function remember(before){
+  if(before===JSON.stringify(project))return
+  backwards.push(before)
+  if(backwards.length>65)backwards.shift()
+  forwards=[];save()
+}
+function edit(fn,fit=false){
+  const before=JSON.stringify(project)
+  try{
+    fn();result=solve(project)
+  }catch(err){
+    project=JSON.parse(before);selected=null;notify(err.message||'Não foi possível alterar a fábrica.')
+  }
+  remember(before);render()
+  if(fit)frame()
+}
+function travel(from,to){
+  if(!from.length)return
+  to.push(JSON.stringify(project))
+  project=JSON.parse(from.pop());selected=null;wire=null;save();render();frame()
+}
+function replace(p){
+  if(!valid(p)){notify('O projeto não é válido.');return}
+  dialog.close();selected=wire=null;edit(()=>project=p,true)
+}
+function menu(){
+  const groups=[['Recursos',['dust']],['Produção',kinds.slice(1,-1)],['Logística',['sale']]]
+  $('palette').innerHTML=groups.map(([label,ts])=>`<div class="group"><h3>${label}</h3>`+ts.map(k=>{
+    const t=T[k],sub=t.rate?t.name+' · '+t.rate+' kg/min':k==='sale'?'Venda de materiais':'Fornecer poeira'
+    return `<button class="tile" data-type="${k}" ${color(k)} title="Adicionar ${t.title.toLowerCase()}">${art(k)}<span><b>${t.title}</b><small>${sub}</small></span>${icon('grip')}</button>`
+  }).join('')+'</div>').join('')
+}
+function messages(n){
+  const issues=[]
+  for (const [type,req] of Object.entries(n.need)){
+    const gap=req-n.got[type]
+    if(gap>EPS)issues.push(fmt(gap)+' kg/min de '+T[type].name.toLowerCase())
+  }
+  return issues
+}
+function diagnose(){
+  const alerts=[]
+  for(const n of Object.values(result.by)){
+    if(n.type==='sale'&&!n.ins.length)alerts.push([n.id,'Sem esteira de entrada'])
+    if(n.load<1-EPS&&isMachine(n.type)){
+      const missing=Object.keys(n.need).filter(k=>!n.ins.some(i=>result.links[i].type===k))
+      alerts.push([n.id,missing.length?'Conecte '+missing.map(t=>T[t].name.toLowerCase()).join(' e '):'Para chegar a 100%, faltam '+messages(n).join(' e ')])
+    }
+    if(n.spare>EPS)alerts.push([n.id,fmt(n.spare)+' kg/min de '+T[n.type].name.toLowerCase()+' sem destino'])
+  }
+  return alerts
+}
+function stats(){
+  const t=result.totals
+  const data=[
+    ['dust','Entrada de poeira',fmt(t.dust),'kg/min','#ffcb58'],
+    ['box','Saída para venda',fmt(t.sold),'kg/min','#8aafff'],
+    ['power','Potência instalada',fmt(t.kw),'kW','#c99bfc'],
+    ['trend','Receita',cash(t.revenue),'/min','#56e4ac']
+  ]
+  $('stats').innerHTML=data.map(([i,label,v,unit,c])=>`<button style="--c:${c}"><span class="metricIcon">${icon(i)}</span><span><small>${label}</small><b>${v} <em>${unit}</em></b></span></button>`).join('')
+  const alerts=diagnose().length
+  $('balance').innerHTML=`<span class="led"></span>`+(alerts===0?(project.nodes.length?'Fluxo equilibrado':'Mapa vazio'):alerts+' '+(alerts===1?'alerta':'alertas'))+icon('down')
+  $('balance').classList.toggle('warn',alerts>0)
+  $('speed').innerHTML=icon('belt')+mk(project.mk)+'<span>·</span> '+result.belt+' itens/min'
+}
+
+function point(n,out,type){
+  const {x,y,rev}=pos(n)
+  const ix=Object.keys(T[n.type].inputs||{}).indexOf(type)
+  if(portrait){
+    const neighbor=project.edges.find(e=>{
+      if(out?e.from!==n.id:e.to!==n.id||type&&node(e.from).type!==type)return false
+      const source=pos(node(e.from)),target=pos(node(e.to))
+      return target.y-source.y>H+36&&Math.abs(source.x-target.x)<60
+    })
+    if(neighbor)return {x:x+W/2,y:y+(out?H:0),dir:0,down:out}
+    if(!out&&type==='dust'&&n.type==='stone'&&project.edges.some(e=>e.to===n.id&&node(e.from).type==='dust'&&pos(node(e.from)).y<y-H))
+      return {x:x+36,y,dir:0}
+  }
+  const dir=(out?!rev:rev)?1:-1
+  return {x:x+(dir===1?W:0),y:y+MID+(ix>0&&!out?46:0),dir}
+}
+function port(n,out,type){
+  const p=point(n,out,type),input=type||'sale'
+  const label=(out?'Saída de ':'Entrada de ')+(type?T[type].name.toLowerCase():'venda')
+  return `<button aria-label="${label}" title="${label}" data-port="${out?'out':input}" class="port ${p.dir===0?'vertical':p.dir===1?'east':'west'}" style="${p.dir===0?'left:'+(p.x-pos(n).x-16)+'px;':''}top:${p.y-pos(n).y}px;--c:${T[input].color}"></button>`
+}
+function station(n){
+  const {type:k,qty:q,id}=n,t=T[k],a=pos(n)
+  const sale=k==='sale',dust=k==='dust',machine=isMachine(k)
+  const low=machine&&n.load<1-EPS,alert=low||n.spare>EPS||sale&&!n.ins.length
+  const desc=dust?'Fornecimento':sale?(q>1?'Entradas':'Entrada'):'Máquinas'
+  const head=`<div class="cardHead"><span class="led"></span><b>${t.title}</b><button class="icon more" data-do="inspect" aria-label="Detalhes de ${t.title}">${icon('more')}</button></div>`
+  const count=`<div class="numbers"><small>${desc}</small>${dust?
+    `<button class="source" data-do="inspect">${fmt(q)} ${icon('edit')}</button><small>kg/min</small>`:
+    `<div class="counter">${button('minus','Diminuir','dec')}<button data-do="inspect" aria-label="Quantidade">${q}</button>${button('plus','Aumentar','inc')}</div>`}
+    ${machine?`<small class="load ${low?'low':''}">${fmt(n.load*100)}%</small>`:sale?`<small>${fmt(n.items)} itens/min</small>`:''}</div>`
+  const footer=`<div class="output"><span>${sale?icon('trend'):'<i></i>'}${sale?'Receita':t.name}</span><b>${sale?cash(n.revenue):fmt(n.output)} <em>${sale?'/min':'kg/min'}</em></b></div>`
+  const ports=(dust?'':sale?port(n,false):Object.keys(t.inputs).map(type=>port(n,false,type)).join(''))+(sale?'':port(n,true,k))
+  return `<article class="node ${alert?'problem':''} ${selected===id?'selected':''}" id="n${id}" data-node="${id}" tabindex="0" aria-label="${t.title}, ${fmt(n.output)} kg por minuto" style="left:${a.x}px;top:${a.y}px;--c:${t.color}">${head}<div class="machine">${art(k)}${count}</div>${footer}${ports}</article>`
+}
+// Round the corners of a rectilinear route without changing its port tangents.
+function elbows(points){
+  const v=(p,q)=>Math.hypot(q[0]-p[0],q[1]-p[1])
+  let d='M'+points[0]
+  for(let i=1;i<points.length-1;i++){
+    const p=points[i],a=points[i-1],b=points[i+1],r=Math.min(22,v(p,a)/2,v(p,b)/2)
+    if(!r)continue
+    const along=q=>p.map((s,k)=>s+(q[k]-s)*r/v(p,q))
+    d+=' L'+along(a)+' Q'+p+' '+along(b)
+  }
+  return d+' L'+points.at(-1)
+}
+function route(a,b){
+  const p=point(a,true,a.type),q=point(b,false,a.type)
+  const {x,y,dir}=p,X=q.x,Y=q.y,dx=X-x,dy=Y-y
+  const A=[x,y],B=[X,Y],cx=(x+X)/2,cy=(y+Y)/2
+  let d,lx=cx,ly=cy
+  if(!dir&&!q.dir){
+    d=`M${A} C${x},${cy} ${X},${cy} ${B}`
+  }else if(!q.dir){
+    lx=x+dir*53;ly=Y-50
+    d=elbows([A,[lx,y],[lx,ly],[X,ly],B])
+  }else if(!dir){
+    ly=y+48;lx=X+q.dir*58
+    d=elbows([A,[x,ly],[lx,ly],[lx,Y],B])
+  }else if(dir===-q.dir&&dx*dir>60){
+    if(Math.abs(dx)>W+240&&Math.abs(dy)<H){
+      ly=Math.max(pos(a).y,pos(b).y)+H+56
+      d=elbows([A,[x+dir*46,y],[x+dir*46,ly],[X-dir*46,ly],[X-dir*46,Y],B])
+    }else{
+      const t=dx*.46
+      d=`M${A} C${x+t},${y} ${X-t},${Y} ${B}`
+    }
+  }else if(dir===q.dir&&Math.abs(dy)>48){
+    lx=(dir>0?Math.max(x,X):Math.min(x,X))+dir*67
+    d=elbows([A,[lx,y],[lx,Y],B])
+  }else{
+    ly=Math.abs(dy)>H+12?(pos(a).y+pos(b).y+H)/2:Math.min(pos(a).y,pos(b).y)-55
+    const x1=x+dir*42,x2=X+q.dir*42
+    lx=(x1+x2)/2
+    d=elbows([A,[x1,y],[x1,ly],[x2,ly],[x2,Y],B])
+  }
+  return {d,lx,ly,end:q}
+}
+function drawLinks(cursor){
+  let svg=''
+  for(const e of result.links){
+    const a=node(e.from),b=node(e.to),{d,lx,ly,end}=route(a,b)
+    const key=edgeKey(e),txt=fmt(e.rate)+' kg/min',width=Math.max(83,txt.length*6.9+19)
+    const angle=end.dir===0?90:end.dir<0?0:180
+    svg+=`<g data-edge="${key}" ${color(e.type)} class="edge ${e.rate<EPS?'empty':''} ${selected===key?'chosen':''}" tabindex="0" role="button" aria-label="${T[e.type].name}, ${txt}. Editar esteira">
+      <path d="${d}" class="hit"/><path class="track" d="${d}"/><path class="flow" d="${d}"/>
+      <path class="tip" transform="translate(${end.x+end.dir*16} ${end.y-(end.dir?0:16)}) rotate(${angle})" d="M-5 -5L1 0 -5 5"/>
+      <g transform="translate(${lx} ${ly})"><rect x="${-width/2}" y="-12" width="${width}" height="24" rx="7"/><text y="4">${txt}</text></g></g>`
+  }
+  if(cursor&&wire){
+    const p=point(node(wire.id),wire.port==='out',wire.port)
+    svg+=`<path d="M${p.x},${p.y} C${p.x+70*p.dir},${p.y} ${cursor.x-70*p.dir},${cursor.y} ${cursor.x},${cursor.y}" class="ghostLine"/>`
+  }
+  $('belts').innerHTML=svg
+}
+function render(){
+  result=solve(project)
+  $('projectName').textContent=project.name
+  $('undo').disabled=!backwards.length;$('redo').disabled=!forwards.length
+  $('stations').innerHTML=Object.values(result.by).map(station).join('')
+  $('empty').hidden=!!project.nodes.length
+  stats();drawLinks();showInspector();highlight()
+}
+function transform(){
+  $('camera').style.transform=`translate(${tx}px,${ty}px) scale(${scale})`
+  $('zoom').textContent=Math.round(scale*100)+'%'
+  $('dots').style.backgroundPosition=tx+'px '+ty+'px'
+  const size=24*scale*(scale<.55?2:1)
+  $('dots').style.backgroundSize=size+'px '+size+'px'
+}
+function frame(){
+  const w=stage.clientWidth,h=stage.clientHeight
+  const list=project.nodes.map(pos)
+  if(!list.length){tx=w/2;ty=h/2;scale=1;transform();return}
+  let left=Math.min(...list.map(n=>n.x)),right=Math.max(...list.map(n=>n.x))+W
+  let top=Math.min(...list.map(n=>n.y)),bottom=Math.max(...list.map(n=>n.y))+H
+  for(const e of project.edges){
+    const {lx,ly}=route(node(e.from),node(e.to))
+    left=Math.min(left,lx-46);right=Math.max(right,lx+46)
+    top=Math.min(top,ly-16);bottom=Math.max(bottom,ly+16)
+  }
+  const pad=portrait?12:Math.min(42,w*.026)
+  scale=Math.max(.06,Math.min((w-pad*2)/(right-left),(h-(portrait?122:151))/(bottom-top),1.22))
+  tx=(w-(right+left)*scale)/2;ty=(h-(top+bottom)*scale)/2-(portrait?2:3)
+  autoFit=true;transform()
+}
+function zoomTo(f,x=stage.clientWidth/2,y=stage.clientHeight/2){
+  const z=Math.max(.06,Math.min(f,2.7))
+  tx=x-(x-tx)*z/scale;ty=y-(y-ty)*z/scale;scale=z;autoFit=false;transform()
+}
+function world(x,y){return {x:(x-tx)/scale,y:(y-ty)/scale}}
+function local(e){
+  const r=stage.getBoundingClientRect()
+  return {x:e.clientX-r.left,y:e.clientY-r.top}
+}
+function showNode(n){
+  const a=pos(n),w=stage.clientWidth,h=stage.clientHeight
+  const available=w-(w>820?350:0)
+  if(scale<.72||a.x*scale+tx<8||(a.x+W)*scale+tx>available-8||a.y*scale+ty<45||(a.y+H)*scale+ty>h-54){
+    scale=Math.max(.9,Math.min(1.25,scale))
+    tx=available/2-(a.x+W/2)*scale;ty=(w>820?h/2:h*.25)-(a.y+H/2)*scale
+    autoFit=false;transform()
+  }
+}
+
+function freeSpace(x,y,mobile=portrait){
+  const occupied=project.nodes.map(n=>mobile?{x:n.mx,y:n.my}:n)
+  const ok=(x,y)=>!occupied.some(a=>Math.abs(x-a.x)<W+47&&Math.abs(y-a.y)<H+39)
+  if(ok(x,y))return {x,y}
+  for(let r=1;r<15;r++){
+    for(let j=-r;j<=r;j++)for(let i of [r,-r])if(ok(x+i*345,y+j*275))return {x:x+i*345,y:y+j*275}
+    for(let i=1-r;i<r;i++)for(let j of [r,-r])if(ok(x+i*345,y+j*275))return {x:x+i*345,y:y+j*275}
+  }
+  return {x,y}
+}
+function link(a,b){
+  if(!compatible(a,b))throw Error('Material incompatível com essa entrada.')
+  if(project.edges.some(e=>e.from===a.id&&e.to===b.id))throw Error('Essa conexão já existe. Edite a esteira para aumentar a capacidade.')
+  project.edges.push({from:a.id,to:b.id,lanes:1,cap:null})
+}
+function newId(){let id=1;while(node(id))id++;return id}
+function addNode(type,coords=null,parent=null){
+  const id=newId(),origin=wire&&node(wire.id)
+  if(!parent&&origin&&wire.port!=='out')parent=origin
+  const c=world(stage.clientWidth/2,stage.clientHeight/2)
+  let x=c.x-W/2,y=c.y-H/2,qty=type==='dust'?300:1
+  if(parent&&compatible({type},parent)){
+    const prev=result.by[parent.id],demand=prev.need[type]||0
+    qty=Math.max(1,Math.ceil((demand-(prev.got[type]||0))/(T[type].rate||1)))
+    if(type==='dust'&&!demand)qty=300
+    x=pos(parent).x+(pos(parent).rev?358:-358);y=pos(parent).y
+  }else if(origin&&compatible(origin,{type})){
+    x=pos(origin).x+(pos(origin).rev?-358:358);y=pos(origin).y
+  }
+  const desktop=freeSpace(Math.round(x),Math.round(y),false),mobile=freeSpace(Math.round(x),Math.round(y),true)
+  const next={type,id,qty,...desktop,mx:mobile.x,my:mobile.y,rev:false,mrev:false}
+  if(coords)locate(next,Math.round(coords.x-W/2),Math.round(coords.y-H/2))
+  const prevWire=wire
+  selected=wire=null;hideMenu()
+  edit(()=>{
+    if(project.nodes.length>=80)throw Error('Limite de 80 grupos atingido. Aumente a quantidade em um grupo.')
+    project.nodes.push(next)
+    if(parent&&compatible(next,parent)&&(prevWire===null||prevWire.port==='sale'||prevWire.port===type))link(next,parent)
+    else if(origin&&prevWire.port==='out'&&compatible(origin,next))link(origin,next)
+    else if(prevWire)notify('Equipamento adicionado sem ligação. Escolha uma entrada compatível.')
+  },!coords)
+}
+function remove(id){
+  selected=wire=null
+  edit(()=>{
+    project.nodes=project.nodes.filter(n=>n.id!==id)
+    project.edges=project.edges.filter(e=>e.from!==id&&e.to!==id&&edgeKey(e)!==id)
+  })
+}
+function changeQty(n,q){
+  const max=n.type==='dust'?1000000:9999
+  if(!Number.isInteger(q)||q<1||q>max){notify('Use um valor inteiro entre 1 e '+fmt(max)+'.');showInspector();return}
+  edit(()=>n.qty=q)
+}
+function highlight(){
+  stage.classList.toggle('wiring',!!wire)
+  $('linkHint').hidden=!wire
+  if(wire)$('linkHint').textContent=(wire.port==='out'?'Escolha a entrada':'Escolha a saída')+'  ·  Cancelar ×'
+  for(const n of project.nodes){
+    const el=card(n.id)
+    el.classList.toggle('origin',wire?.id===n.id)
+    const match=wire&&pair(n)
+    el.classList.toggle('match',!!match)
+    all('.port',el).forEach(p=>p.classList.toggle('available',!!wire&&!!pair(n,p.dataset.port)))
+  }
+}
+function pair(n,port){
+  if(!wire||wire.id===n.id)return null
+  const src=node(wire.id),out=wire.port==='out'
+  const a=out?src:n,b=out?n:src
+  if(!compatible(a,b)||port&&(out?port==='out':port!=='out'))return null
+  const input=out?port:wire.port
+  if(input&&input!=='sale'&&input!==a.type)return null
+  return [a,b]
+}
+function finishWire(n,port){
+  if(!wire)return
+  const endpoints=pair(n,port)
+  if(n.id===wire.id){cancelWire();return}
+  if(!endpoints){notify('Escolha uma porta compatível com o material.');drawLinks();return}
+  wire=selected=null;edit(()=>link(...endpoints))
+}
+function cancelWire(){wire=null;drawLinks();highlight()}
+function select(id){
+  if(wire)cancelWire()
+  selected=id
+  all('.node').forEach(c=>c.classList.toggle('selected',+c.dataset.node===id))
+  drawLinks();showInspector()
+  if(node(id))showNode(node(id))
+}
+const field=(id,label,value,max,step=1,min=1)=>`<label>${label}<input required type="number" id="${id}" inputmode="${step===1?'numeric':'decimal'}" value="${value}" min="${min}" max="${max}" step="${step}"></label>`
+const line=(title,value)=>`<div class="line"><span>${title}</span><b>${value}</b></div>`
+const head=(title,pre='')=>`<div class="sectionHead">${pre}<h2>${title}</h2>${button('close','Fechar','close')}</div>`
+const note=text=>`<p class="note">${text}</p>`
+function showInspector(){
+  if(selected===null){inspector.hidden=true;return}
+  let html=''
+  if(typeof selected==='string'){
+    const e=result.links.find(e=>edgeKey(e)===selected)
+    if(!e){selected=null;inspector.hidden=true;return}
+    const t=T[e.type],cap=e.lanes*result.belt*t.weight
+    html=head('Esteira de '+t.name.toLowerCase(),icon('belt'))+
+      note(T[node(e.from).type].title+' → '+T[node(e.to).type].title)+
+      line('Vazão',fmt(e.rate)+' kg/min')+line('Itens',fmt(e.rate/t.weight)+' /min')+
+      line('Capacidade física',fmt(cap)+' kg/min')+
+      '<form id="limits">'+field('lanes','Esteiras paralelas · '+mk(project.mk),e.lanes,999)+
+      `<label>Limite manual em kg/min<input id="limit" type="number" inputmode="decimal" step="any" min="0.001" max="1000000" placeholder="Automático" value="${e.cap??''}"></label>`+
+      '<button class="btn primary wide">Aplicar limites</button></form>'+
+      button('trash','Desconectar esteira','remove','btn danger wide')
+  }else{
+    const n=result.by[selected]
+    if(!n){selected=null;inspector.hidden=true;return}
+    const k=n.type,t=T[k],sale=k==='sale',dust=k==='dust'
+    const units=dust?'Poeira disponível (kg/min)':sale?'Entradas da base':'Máquinas em paralelo'
+    html=head(t.title,art(k))+
+      '<form class="qtyForm">'+field('qty',units,n.qty,dust?1000000:9999)+'<button class="btn primary">Aplicar</button></form>'
+    if(isMachine(k)){
+      const recipe=Object.entries(t.inputs).map(([key,v])=>v+' kg de '+T[key].name.toLowerCase()).join(' + ')
+      html+=note(`Por ciclo de ${t.seconds} s, cada máquina transforma ${recipe} em ${t.batch} kg de ${t.name.toLowerCase()}.`)+
+        line('Potência total',fmt(n.qty*t.kw)+' kW')+line('Aproveitamento',fmt(n.load*100)+'%')+
+        '<h3>Consumo por minuto</h3>'
+      for(const [kind,need] of Object.entries(n.need)){
+        const received=n.got[kind],missing=need-received
+        html+=`<div class="resource" ${color(kind)}>${line(T[kind].name,fmt(received)+' / '+fmt(need)+' kg')}<div class="bar"><div style="width:${100*received/need}%"></div></div>`
+        if(missing>EPS){
+          const needed=Math.ceil(missing/(T[kind].rate||1)-1e-7)
+          html+=`<small>Faltam ${fmt(missing)} kg/min</small>`+button('plus',kind==='dust'?'Adicionar entrada de '+fmt(needed)+' kg/min':'Adicionar '+needed+' × '+T[kind].title,'feed:'+kind,'mini')
+        }
+        html+='</div>'
+      }
+      html+='<h3>Produção por minuto</h3>'+line(t.name,fmt(n.output)+' / '+fmt(n.capacity)+' kg')+line('Produção por máquina',fmt(t.rate)+' kg/min')
+    }else if(sale){
+      html+=line('Itens/min',fmt(n.items)+' / '+fmt(n.capacity))+line('Bônus de venda','+'+project.bonus+'%')+line('Receita por minuto',cash(n.revenue))+'<h3>Materiais vendidos por minuto</h3>'
+      for(const [kind,v] of Object.entries(n.got))html+=line(T[kind].name+' · '+fmt(v)+' kg',cash(v*result.multiplier*T[kind].price))
+      if(!n.ins.length)html+=note('Ligue a saída de um equipamento a esta entrada para vender.')
+    }else html+=note('Use a coleta medida dos seus robôs. A entrada soma os receptores que alimentam este grupo.')+line('Poeira utilizada',fmt(n.used)+' kg/min')
+    if(!sale)html+=line('Sem destino',fmt(n.spare)+' kg/min')+line('Venda por kg',cash(t.price*result.multiplier))
+    html+='<h3>Conexões</h3>'
+    for(const i of [...n.ins,...n.outs]){
+      const e=result.links[i],out=e.from===n.id,other=node(out?e.to:e.from)
+      html+=`<button class="mini connection" data-do="edge:${edgeKey(e)}">${icon(out?'right':'left')}${T[other.type].title}<span>${fmt(e.rate)} kg/min</span></button>`
+    }
+    if(!n.ins.length&&!n.outs.length)html+=note('Toque em um conector e escolha o equipamento de destino.')
+    html+='<div class="actions">'+button('copy','Duplicar','duplicate','btn')+button('flip','Inverter lados','flip')+button('trash','Excluir equipamento','remove')+'</div>'
+  }
+  if(inspector.dataset.key!==String(selected))inspector.scrollTop=0
+  inspector.dataset.key=selected;inspector.innerHTML=html;inspector.hidden=false
+  const form=inspector.querySelector('form')
+  form.onsubmit=event=>{
+    event.preventDefault()
+    if(form.id==='limits'){
+      const e=project.edges.find(e=>edgeKey(e)===selected)
+      edit(()=>{e.lanes=+$('lanes').value;e.cap=$('limit').value?+$('limit').value:null})
+    }else changeQty(node(selected),+$('qty').value)
+  }
+}
+inspector.onclick=e=>{
+  const action=e.target.closest('[data-do]')?.dataset.do,n=node(selected)
+  if(!action)return
+  if(action==='close')select(null)
+  if(action==='remove')remove(selected)
+  if(action==='flip')edit(()=>portrait?n.mrev=!n.mrev:n.rev=!n.rev)
+  if(action.startsWith('feed:'))addNode(action.split(':')[1],null,n)
+  if(action.startsWith('edge:'))select(action.slice(5))
+  if(action==='duplicate'){
+    const id=newId()
+    edit(()=>{
+      const a=freeSpace(n.x,n.y+274,false),b=freeSpace(n.mx,n.my+274,true)
+      project.nodes.push({...n,id,...a,mx:b.x,my:b.y})
+      selected=id
+    },true)
+  }
+}
+
+function modal(title,body){
+  dialog.innerHTML=head(esc(title)).replace('<h2>','<h2 id="dialogTitle">')+body
+  if(!dialog.open)dialog.showModal()
+  dialog.scrollTop=0
+}
+function models(){
+  modal('Modelos de fábrica',note('Abra uma linha pronta para editar. Use Desfazer para recuperar o mapa anterior.')+
+   '<div class="modelList">'+Object.entries(templates).map(([key,name])=>{
+     const t=solve(preset(key)).totals
+     return `<button data-do="model:${key}">${key==='empty'?icon('plus'):art(key)}<span><b>${name}</b><small>${key==='empty'?'Começar do zero':fmt(t.dust)+' kg/min de poeira · '+fmt(t.sold)+' kg/min vendidos'}</small></span>${icon('right')}</button>`
+   }).join('')+'</div>')
+}
+function balance(){
+  const t=result.totals,alerts=diagnose()
+  const loss=Math.max(0,t.dust-t.sold-t.spare)
+  modal('Balanço da fábrica',line('Poeira disponível',fmt(t.dust)+' kg/min')+line('Perda na fornalha',fmt(loss)+' kg/min')+
+    line('Material sem destino',fmt(t.spare)+' kg/min')+line('Material vendido',fmt(t.sold)+' kg/min')+
+    line('Máquinas de produção',t.machines)+line('Potência instalada',fmt(t.kw)+' kW')+
+    line('Receita por minuto',cash(t.revenue))+line('Receita por hora',cash(t.revenue*60))+
+    '<h3>Diagnóstico</h3>'+(alerts.length?alerts.map(([id,msg])=>`<button class="alertRow" data-do="show:${id}">${icon('alert')}<span><b>${T[node(id).type].title}</b>${msg}</span>${icon('right')}</button>`).join(''):note(project.nodes.length?'Todos os grupos de produção estão abastecidos e não há sobras.':'Adicione equipamentos para começar.'))+
+    note('Valores em regime contínuo, com energia integral. A receita é bruta, sem custos de construção ou eletricidade.')+
+    button('settings','Configurar simulação','settings','btn wide'))
+}
+function settings(){
+  modal('Configurar simulação',`<form id="options"><label>Nível das esteiras<select id="tier">${BELTS.map((rate,i)=>`<option value="${i+1}" ${project.mk===i+1?'selected':''}>${mk(i+1)} · ${rate} itens/min</option>`).join('')}</select></label>
+    <label>Bônus de venda<select id="bonus">${bonuses.map((rate,i)=>`<option value="${rate}" ${project.bonus===rate?'selected':''}>${['Sem bônus','Market Contracts I','Market Contracts II','Market Contracts III','Contratos III + Lunar Exchange'][i]} · +${rate}%</option>`).join('')}</select></label>
+    <label class="toggle"><input type="checkbox" id="motion" ${stage.classList.contains('static')?'':'checked'}>Animar o fluxo de materiais</label>
+    <button class="btn primary wide">Aplicar ajustes</button></form>
+    <h3>Valores de venda por kg</h3><div id="prices"></div>`+note('Receitas de referência do Moon Sweepers 1.1.1. A venda por kg já considera o bônus selecionado. Cada esteira e cada entrada da base usam o nível acima.')+
+    '<div class="sources"><a target="_blank" rel="noopener" href="https://wikily.gg/moon-sweepers/materials">Materiais e receitas ↗</a><a target="_blank" rel="noopener" href="https://wikily.gg/moon-sweepers/selling-and-income">Vendas e bônus ↗</a></div>')
+  const prices=()=>$('prices').innerHTML=kinds.slice(0,-1).map(k=>line(T[k].name+' · '+T[k].weight+' kg/un.',cash(T[k].price*(1+$('bonus').value/100)))).join('')
+  prices();$('bonus').onchange=prices
+  $('options').onsubmit=e=>{
+    e.preventDefault()
+    stage.classList.toggle('static',!$('motion').checked)
+    try{localStorage.setItem(storage+'.motion',$('motion').checked?'on':'off')}catch{}
+    edit(()=>{project.mk=+$('tier').value;project.bonus=+$('bonus').value})
+    dialog.close()
+  }
+}
+function help(){
+  modal('Como usar o Moonflow',`<div class="guide">
+    <b>1. Monte a linha</b><p>Arraste um equipamento para o mapa ou toque para adicionar. Cada bloco pode agrupar várias máquinas. Use − e + ou toque no bloco para digitar uma quantidade.</p>
+    <b>2. Conecte as portas</b><p>Arraste do conector de saída para a entrada de outra máquina. Também dá para tocar em um conector e depois no destino iluminado. A prensa usa areia e poeira. A fornalha usa areia e pedra.</p>
+    <b>3. Ajuste o consumo</b><p>Abra cada grupo para ver a entrada real, a demanda e quanto falta. Toque na vazão de uma ligação para limitar o fluxo ou adicionar esteiras paralelas.</p>
+    <b>4. Acompanhe a venda</b><p>Somente os materiais que chegam aos pontos de venda geram receita. O simulador distribui o fluxo para priorizar a receita total e depois a produção. Em caso de empate, um grupo pode receber antes dos outros. Use limites nas esteiras para dividir à sua maneira.</p>
+    <b>5. Navegue</b><p>Arraste o fundo para mover o mapa. Use a roda do mouse ou dois dedos para o zoom. A tecla F enquadra tudo, Esc fecha a seleção e Ctrl Z desfaz. As posições em telas verticais e horizontais são independentes.</p></div>`+
+    note('Simulador independente para Moon Sweepers 1.1.1. Calcula médias contínuas, sem atrasos, estoques ou custos. A potência indica o consumo com as máquinas em plena carga. Os dados ficam no seu navegador.')+
+    button('settings','Configurações e fontes','settings','btn wide'))
+}
+function projectMenu(){
+  modal('Meu projeto',`<form id="nameForm"><label>Nome do projeto<input required id="name" maxlength="70" value="${esc(project.name)}"></label><button class="btn primary wide">Salvar nome</button></form>`+
+    note(stored?'As alterações são salvas automaticamente neste navegador. Exporte uma cópia antes de limpar os dados do site.':'O salvamento local está indisponível. Exporte uma cópia para guardar seu projeto.')+
+    button('plus','Novo projeto','model:empty','btn wide')+button('download','Exportar projeto (.json)','export','btn wide')+button('upload','Importar projeto','import','btn wide')+button('help','Como usar','help','btn wide'))
+  $('nameForm').onsubmit=e=>{
+    e.preventDefault()
+    const name=$('name').value.trim()
+    if(!name)return
+    edit(()=>project.name=name);dialog.close()
+  }
+}
+function share(){
+  const url=new URL('/moon/',location.origin)
+  const slim=[project.name,project.mk,project.bonus,project.nodes.map(n=>[n.id,kinds.indexOf(n.type),n.qty,n.x,n.y,+n.rev,n.mx,n.my,+n.mrev]),project.edges.map(e=>[e.from,e.to,e.lanes,e.cap])]
+  const bytes=new TextEncoder().encode(JSON.stringify(slim))
+  url.hash='m1='+btoa(String.fromCharCode(...bytes)).replaceAll('/','_').replaceAll('+','-')
+  modal('Compartilhar projeto',note('O link abre uma cópia da sua fábrica com os equipamentos, ligações e configurações atuais.')+
+   `<input readonly id="shareUrl" aria-label="Link de compartilhamento" value="${esc(url.href)}">`+
+   button('copy','Copiar link','copy','btn primary wide')+button('download','Exportar projeto (.json)','export','btn wide'))
+}
+function incoming(){
+  if(!location.hash.startsWith('#m1='))return
+  try{
+    const bytes=Uint8Array.from(atob(location.hash.slice(4).replaceAll('_','/').replaceAll('-','+')),c=>c.charCodeAt(0))
+    const [name,mk,bonus,nodes,edges]=JSON.parse(new TextDecoder().decode(bytes))
+    const p={version:1,name,mk,bonus,nodes:nodes.map(([id,i,qty,x,y,rev,mx,my,mrev])=>({id,type:kinds[i],qty,x,y,rev:!!rev,mx,my,mrev:!!mrev})),edges:edges.map(([from,to,lanes,cap])=>({from,to,lanes,cap}))}
+    if(!valid(p))throw Error()
+    replace(p);notify('Cópia aberta. Desfaça para recuperar o projeto anterior.')
+  }catch{notify('Não foi possível abrir este link.')}
+  history.replaceState(null,'',location.pathname)
+}
+function download(){
+  const a=document.createElement('a')
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(project,null,2)],{type:'application/json'}))
+  a.download=(project.name.replace(/[^a-zA-Z0-9À-ÿ_-]+/g,'-')||'Moonflow')+'.json'
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000)
+}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return
+  dialog.close()
+  try{
+    if(f.size>150000)throw Error()
+    replace(JSON.parse(await f.text()))
+  }catch{notify('Arquivo inválido. Selecione um projeto do Moonflow.')}
+  e.target.value=''
+}
+dialog.onclick=async e=>{
+  if(e.target===dialog){
+    const r=dialog.getBoundingClientRect()
+    if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close()
+  }
+  const a=e.target.closest('[data-do]')?.dataset.do
+  if(!a)return
+  if(a==='close')dialog.close()
+  if(a==='export')download()
+  if(a==='import')$('file').click()
+  if(a==='settings')settings()
+  if(a==='help')help()
+  if(a.startsWith('show:')){dialog.close();select(+a.split(':')[1])}
+  if(a.startsWith('model:'))replace(preset(a.split(':')[1]))
+  if(a==='copy'){
+    const input=$('shareUrl')
+    input.select()
+    try{await navigator.clipboard.writeText(input.value)}
+    catch{if(!document.execCommand('copy')){input.focus();input.select();return}}
+    dialog.close();notify('Link copiado')
+  }
+}
+
+// The two independent layouts share one graph. Preserve links and limits on rearrange.
+function arrange(){
+  const cols=portrait?2:3
+  const template=kinds.find(k=>{
+    const p=preset(k)
+    return p.nodes.length===project.nodes.length&&p.nodes.every(n=>node(n.id)?.type===n.type)
+  })
+  const order=project.nodes.slice().sort((a,b)=>kinds.indexOf(a.type)-kinds.indexOf(b.type))
+  selected=wire=null
+  edit(()=>{
+    order.forEach((n,i)=>{
+      const row=Math.floor(i/cols),rev=row%2===1
+      const model=template?preset(template).nodes.find(v=>v.id===n.id):null
+      const coord=model?pos(model):{x:(rev?cols-1-i%cols:i%cols)*(portrait?340:358),y:row*(portrait?282:302),rev}
+      locate(n,coord.x,coord.y)
+      if(portrait)n.mrev=coord.rev;else n.rev=coord.rev
+    })
+  },true)
+}
+function hideMenu(){document.body.classList.remove('menu')}
+const clamp=v=>Math.max(-49500,Math.min(49500,Math.round(v)))
+const pointers=new Map()
+const coords=e=>({x:e.clientX,y:e.clientY})
+const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y)
+function pinch(){
+  const [a,b]=[...pointers.values()]
+  const r=stage.getBoundingClientRect()
+  return {x:(a.x+b.x)/2-r.left,y:(a.y+b.y)/2-r.top,d:Math.max(1,distance(a,b))}
+}
+function resetDrag(cancel=false){
+  if(drag?.kind==='node'){
+    const n=node(drag.id)
+    if(n&&cancel&&drag.moved){locate(n,drag.a.x,drag.a.y);render()}
+    card(drag.id)?.classList.remove('moving')
+  }
+  if(drag?.kind==='wire'&&cancel)cancelWire()
+  drag?.ghost?.remove();stage.classList.remove('panning')
+  document.body.classList.remove('dragging')
+  drag=null
+}
+function startPointer(e){
+  if(dialog.open||e.button!==0||e.target.closest('#inspector,.overlay,.tools,.bottomRight,#add,#empty,#linkHint'))return
+  const tile=e.target.closest('.tile')
+  if(!stage.contains(e.target)&&!tile){if(document.body.classList.contains('menu')&&!$('sidebar').contains(e.target))hideMenu();return}
+  const el=e.target.closest('.node'),id=+(el?.dataset.node),port=e.target.closest('[data-port]')?.dataset.port,edge=e.target.closest('[data-edge]')
+  if(e.target.closest('button')&&!tile&&!port&&!wire)return
+  if(!tile&&document.body.classList.contains('menu')){hideMenu();return}
+  if(!tile)pointers.set(e.pointerId,coords(e))
+  if(pointers.size>1){
+    resetDrag(true);cancelWire()
+    const p=pinch()
+    drag={kind:'pinch',p,z:scale,anchor:world(p.x,p.y)}
+    return
+  }
+  if(drag)return
+  const start={pointer:e.pointerId,start:coords(e),moved:false}
+  if(tile)drag={...start,kind:'tile',type:tile.dataset.type}
+  else if(wire&&el){drag={...start,kind:'target',id,port}}
+  else if(port){
+    select(null);wire={id,port};highlight()
+    drag={...start,kind:'wire'}
+  }else if(el){
+    drag={...start,kind:'node',id,a:{...pos(node(id))},before:JSON.stringify(project)}
+  }else if(edge)drag={...start,kind:'edge',key:edge.dataset.edge}
+  else drag={...start,kind:'pan',tx,ty}
+}
+function movePointer(e){
+  if(!drag)return
+  if(pointers.has(e.pointerId))pointers.set(e.pointerId,coords(e))
+  if(drag.kind==='pinch'){
+    if(pointers.size<2)return
+    const p=pinch()
+    scale=Math.max(.06,Math.min(2.7,drag.z*p.d/drag.p.d))
+    tx=p.x-scale*drag.anchor.x;ty=p.y-scale*drag.anchor.y;autoFit=false;transform();return
+  }
+  if(e.pointerId!==drag.pointer)return
+  if(!drag.moved&&distance(drag.start,coords(e))<5)return
+  const dx=e.clientX-drag.start.x,dy=e.clientY-drag.start.y
+  drag.moved=true
+  if(drag.kind==='pan'){
+    stage.classList.add('panning');tx=drag.tx+dx;ty=drag.ty+dy;autoFit=false;transform()
+  }
+  if(drag.kind==='tile'){
+    if(!drag.ghost){
+      const ghost=document.createElement('div')
+      ghost.className='ghost';ghost.innerHTML=art(drag.type)+'<b>'+T[drag.type].title+'</b>'
+      document.body.append(ghost);drag.ghost=ghost
+      document.body.classList.add('dragging')
+    }
+    drag.ghost.style.left=e.clientX+'px';drag.ghost.style.top=e.clientY+'px'
+  }
+  if(drag.kind==='node'){
+    const n=node(drag.id),el=card(n.id)
+    const x=clamp(drag.a.x+dx/scale),y=clamp(drag.a.y+dy/scale)
+    locate(n,x,y);el.style.left=x+'px';el.style.top=y+'px';el.classList.add('moving')
+    autoFit=false;drawLinks()
+  }
+  if(drag.kind==='wire'){
+    const p=local(e)
+    drawLinks(world(p.x,p.y))
+  }
+}
+function endPointer(e){
+  pointers.delete(e.pointerId)
+  if(!drag)return
+  if(drag.kind==='pinch'){if(pointers.size<2)resetDrag();return}
+  if(drag.pointer!==e.pointerId)return
+  const d=drag
+  resetDrag(e.type==='pointercancel')
+  if(e.type==='pointercancel')return
+  const p=local(e)
+  if(d.kind==='tile'){
+    if(!d.moved)addNode(d.type)
+    else if(p.x>=0&&p.y>=0&&p.x<=stage.clientWidth&&p.y<=stage.clientHeight)addNode(d.type,world(p.x,p.y))
+  }
+  if(d.kind==='node'){
+    if(d.moved){remember(d.before);render()}
+    else select(d.id)
+  }
+  if(d.kind==='wire'&&d.moved){
+    const hit=document.elementFromPoint(e.clientX,e.clientY)
+    const dest=hit?.closest('.node')
+    if(dest)finishWire(node(dest.dataset.node),hit.closest('[data-port]')?.dataset.port)
+    else cancelWire()
+  }
+  if(d.kind==='target')finishWire(node(d.id),d.port)
+  if(d.kind==='edge'&&!d.moved)select(d.key)
+  if(d.kind==='pan'&&!d.moved){cancelWire();select(null)}
+}
+document.addEventListener('pointerdown',startPointer)
+window.addEventListener('pointermove',movePointer)
+window.addEventListener('pointerup',endPointer)
+window.addEventListener('pointercancel',endPointer)
+window.addEventListener('blur',()=>{pointers.clear();resetDrag(true)})
+stage.addEventListener('wheel',e=>{
+  if(inspector.contains(e.target))return
+  e.preventDefault()
+  const p=local(e)
+  zoomTo(scale*Math.exp(-Math.max(-220,Math.min(e.deltaY,220))*.0016),p.x,p.y)
+},{passive:false})
+$('stations').onclick=e=>{
+  const el=e.target.closest('.node')
+  if(!el)return
+  const n=node(el.dataset.node),action=e.target.closest('[data-do]')?.dataset.do
+  const port=e.target.closest('[data-port]')?.dataset.port
+  if(port&&e.detail===0){
+    if(wire)finishWire(n,port)
+    else{select(null);wire={id:n.id,port};highlight()}
+  }
+  if(action==='dec'&&n.qty>1)changeQty(n,n.qty-1)
+  if(action==='inc')changeQty(n,n.qty+1)
+  if(action==='inspect')select(n.id)
+}
+$('palette').onclick=e=>{
+  const tile=e.target.closest('.tile')
+  if(!e.detail&&tile)addNode(tile.dataset.type)
+}
+document.addEventListener('keydown',e=>{
+  if(dialog.open||e.target.closest('input,select,textarea'))return
+  if(e.key==='Escape'){resetDrag(true);hideMenu();cancelWire();select(null);return}
+  if(drag)return
+  const ctrl=e.ctrlKey||e.metaKey,key=e.key.toLowerCase()
+  if(ctrl&&(key==='z'||key==='y')){
+    e.preventDefault()
+    if(key==='y'||e.shiftKey)travel(forwards,backwards);else travel(backwards,forwards)
+  }else if(!ctrl&&key==='f')frame()
+  else if((key==='delete'||key==='backspace')&&selected!==null){e.preventDefault();remove(selected)}
+  else if(key==='enter'&&e.target.matches('.node'))select(+e.target.dataset.node)
+  else if(key==='enter'&&e.target.matches('.edge'))select(e.target.dataset.edge)
+})
+$('help').onclick=()=>{hideMenu();help()}
+$('mobileHelp').onclick=help
+$('share').onclick=share
+$('project').onclick=projectMenu
+$('balance').onclick=balance
+$('stats').onclick=balance
+$('config').onclick=$('speed').onclick=settings
+$('arrange').onclick=arrange
+$('models').onclick=models
+$('start').onclick=()=>addNode('dust')
+$('minus').onclick=()=>zoomTo(scale/1.2)
+$('plus').onclick=()=>zoomTo(scale*1.2)
+$('fit').onclick=()=>{select(null);frame()}
+$('zoom').onclick=()=>zoomTo(1)
+$('undo').onclick=()=>travel(backwards,forwards)
+$('redo').onclick=()=>travel(forwards,backwards)
+$('add').onclick=()=>{select(null);document.body.classList.toggle('menu')}
+$('collapse').onclick=()=>{hideMenu();if(innerWidth>800)document.body.classList.add('narrow')}
+$('expand').onclick=()=>document.body.classList.remove('narrow')
+$('linkHint').onclick=cancelWire
+$('full').onclick=async()=>{
+  try{
+    if(document.fullscreenElement)await document.exitFullscreen()
+    else await document.documentElement.requestFullscreen()
+  }catch{document.body.classList.toggle('focus')}
+}
+try{
+  const saved=JSON.parse(localStorage.getItem(storage))
+  if(valid(saved)){solve(saved);project=saved}
+  const motion=localStorage.getItem(storage+'.motion')
+  stage.classList.toggle('static',motion==='off'||motion===null&&matchMedia('(prefers-reduced-motion: reduce)').matches)
+}catch{stored=false}
+function resize(){
+  const vertical=stage.clientWidth<stage.clientHeight*.98;stage.classList.toggle('portrait',vertical)
+  if(vertical!==portrait){portrait=vertical;render();frame()}
+  else if(autoFit)frame()
+}
+menu();render();resize();incoming()
+window.addEventListener('hashchange',incoming)
+new ResizeObserver(resize).observe(stage)
