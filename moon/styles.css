@@ -278,3 +278,46 @@ a{color:var(--yellow);font-size:13px}
 }
 .focus header,.focus #stats{display:none}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+.summary{background:#10161f;border:1px solid var(--rim);border-radius:12px;padding:8px 13px}
+.summary .line:last-child b{color:var(--green)}
+.resource small.req{color:var(--muted)}
+.edge text.lanes{paint-order:stroke;stroke:#0e1320;stroke-width:4px;font-size:10px;letter-spacing:.1px}
+.node{animation:appear .2s ease-out}
+@keyframes appear{from{box-shadow:0 5px 18px #02061010}to{box-shadow:0 10px 23px #02061060}}
+#stage:not(.static) .node:not(.problem) .led{animation:pulse 3.2s ease-in-out infinite}
+@keyframes pulse{50%{box-shadow:0 0 10px #5afdaabc}}
+.output{gap:5px}
+.output span,.output b,.source{min-width:0;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:610px){
+  .node .cardHead b{font-size:16.5px;letter-spacing:-.65px}
+  .cardHead{padding-left:10px;gap:6px}
+  .cardHead .more{width:19px}
+  .machine{padding-right:9px}
+  .machine img{width:102px}
+  .numbers{width:104px}
+  .numbers small{font-size:13px}
+  .counter,.source{height:37px;font-size:16px}
+  .counter button{font-size:17px}
+  .counter .icon{width:32px}
+  .counter svg{width:20px}
+  .output{padding:0 10px}
+  .output b{font-size:15px}
+  .output span{font-size:14px}
+  .output em{font-size:12px}
+  .edge text{font-size:13.5px}
+  .port{width:40px;height:40px}
+  .east{right:-21px}.west{left:-21px}.vertical{margin-left:-4px}
+  .port:after{width:12px;height:12px}
+  #inspector .sectionHead{margin-bottom:5px}
+  #inspector .line{padding:3px 0}
+  #inspector h3{margin-top:14px}
+  #inspector .note{margin:6px 0}
+}
+@media(max-width:365px){
+  #stats .metricIcon{display:none}
+  #stats button{padding:0 13px}
+  #project{font-size:12px}
+}
+@media(max-height:530px) and (min-width:801px){
+  #sidebar{max-height:none}
+}

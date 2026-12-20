@@ -72,3 +72,25 @@ test('conservação de massa em combinações de limites, quantidades e bônus',
     for(const n of Object.values(r.by))for(const [type,qty] of Object.entries(n.need))near(n.got[type],qty*n.load)
   }
 })
+import {sizeLine} from '../engine.mjs'
+test('dimensiona todas as etapas para seis fornalhas',()=>{
+  const p=sizeLine('glass',6,'machines')
+  assert.deepEqual(p.nodes.map(n=>n.qty),[108,3,4,6,1])
+  near(solve(p).totals.sold,72)
+})
+test('dimensiona as doze entradas MK VIII de pedra lisa',()=>{
+  const p=sizeLine('refined',11520)
+  assert.deepEqual(p.nodes.map(n=>n.qty),[11520,231,576,576,768,12])
+  assert.deepEqual(p.edges.map(e=>e.lanes),[12,12,12,24,12,12])
+  near(solve(p).totals.revenue,176947.2)
+})
+test('dimensiona sete produtos com todos os níveis de esteira',()=>{
+  for(const k of Object.keys(TYPES).slice(0,-1)){
+    for(let mk=1;mk<=8;mk++){
+      const t=solve(sizeLine(k,2597,'dust',mk,0)).totals
+      near(t.sold,['glass','panel'].includes(k)?2597*2/3:2597)
+      near(t.spare,0)
+      near(solve(sizeLine(k,95,'output',mk,12)).totals.sold,95)
+    }
+  }
+})

@@ -164,3 +164,37 @@ export function solve(p){
   }
   return {by,links,totals,belt,multiplier}
 }
+
+// Walk the recipe graph backwards. All contributions must be added before
+// rounding, because glass and stone share the same sand supply.
+export function sizeLine(product,amount,mode='dust',mk=8,bonus=28){
+  if(!kinds.slice(0,-1).includes(product)||!Number.isInteger(amount)||amount<1)throw Error('Escolha uma quantidade inteira positiva.')
+  const p=preset(product),belt=BELTS[mk-1]
+  p.bonus=bonus;p.mk=mk
+  const productNode=p.nodes.at(-2)
+  const target=mode==='machines'?(TYPES[product].rate||1)*amount:amount
+  const demand={[productNode.id]:target}
+  const flows=new Map()
+  for(const n of p.nodes.slice(0,-1).reverse()){
+    const t=TYPES[n.type]
+    for(const e of p.edges.filter(e=>e.to===n.id)){
+      const src=p.nodes.find(v=>v.id===e.from)
+      const r=demand[n.id]*t.inputs[src.type]/t.batch
+      demand[src.id]=(demand[src.id]||0)+r
+      flows.set(e,r)
+    }
+  }
+  const ratio=mode==='dust'?amount/demand[1]:1
+  const up=v=>Math.max(1,Math.ceil(v-1e-8))
+  const sold=target*ratio,ports=up(sold/TYPES[product].weight/belt)
+  for(const n of p.nodes){
+    n.qty=n.type==='sale'?ports:up(demand[n.id]*ratio/(TYPES[n.type].rate||1))
+  }
+  for(const e of p.edges){
+    const weight=TYPES[p.nodes.find(v=>v.id===e.from).type].weight
+    e.lanes=up((flows.get(e)??target)*ratio/(weight*belt))
+    if(mode==='output'&&e.to===p.nodes.at(-1).id)e.cap=sold
+  }
+  if(!valid(p))throw Error('Essa vazão ultrapassa os limites de uma linha. Divida em linhas menores.')
+  return p
+}

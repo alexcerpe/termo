@@ -1,4 +1,4 @@
-import {BELTS,TYPES as T,kinds,edgeKey,compatible,isMachine,bonuses,preset,templates,solve,valid} from './engine.mjs'
+import {sizeLine,BELTS,TYPES as T,kinds,edgeKey,compatible,isMachine,bonuses,preset,templates,solve,valid} from './engine.mjs'
 import {icon} from './icons.mjs'
 
 const $=id=>document.getElementById(id)
@@ -102,7 +102,11 @@ function stats(){
 function point(n,out,type){
   const {x,y,rev}=pos(n)
   const ix=Object.keys(T[n.type].inputs||{}).indexOf(type)
-  if(portrait){
+  const twin=project.nodes.some(v=>v.id!==n.id&&Math.abs(pos(v).x-x)<60&&Math.abs(pos(v).y-y)>H+36&&Math.abs(pos(v).y-y)<H*2)
+  const splitGlass=n.type==='glass'&&twin&&project.edges.some(e=>e.to===n.id&&node(e.from).type==='sand'&&pos(node(e.from)).y<y-H)
+  if(!out&&splitGlass&&type==='sand')
+    return {x:x+(portrait?W/2:46),y,dir:0}
+  if(portrait||project.nodes.length===4&&twin&&n.type!=='glass'){
     const neighbor=project.edges.find(e=>{
       if(out?e.from!==n.id:e.to!==n.id||type&&node(e.from).type!==type)return false
       const source=pos(node(e.from)),target=pos(node(e.to))
@@ -113,7 +117,7 @@ function point(n,out,type){
       return {x:x+36,y,dir:0}
   }
   const dir=(out?!rev:rev)?1:-1
-  return {x:x+(dir===1?W:0),y:y+MID+(ix>0&&!out?46:0),dir}
+  return {x:x+(dir===1?W:0),y:y+MID+(ix>0&&!out&&!splitGlass?46:0),dir}
 }
 function port(n,out,type){
   const p=point(n,out,type),input=type||'sale'
@@ -147,22 +151,26 @@ function elbows(points){
   return d+' L'+points.at(-1)
 }
 function route(a,b){
-  const p=point(a,true,a.type),q=point(b,false,a.type)
+  const p=point(a,true,a.type),q=point(b,false,b.type==='sale'?undefined:a.type)
   const {x,y,dir}=p,X=q.x,Y=q.y,dx=X-x,dy=Y-y
   const A=[x,y],B=[X,Y],cx=(x+X)/2,cy=(y+Y)/2
   let d,lx=cx,ly=cy
-  if(!dir&&!q.dir){
+  if(!dir&&!q.dir&&Math.abs(dx)>200){
+    ly=Y-29;lx=X+Math.sign(dx)*-54
+    d=elbows([A,[x,ly],[X,ly],B])
+  }else if(!dir&&!q.dir){
     d=`M${A} C${x},${cy} ${X},${cy} ${B}`
   }else if(!q.dir){
-    lx=x+dir*53;ly=Y-50
-    d=elbows([A,[lx,y],[lx,ly],[X,ly],B])
+    ly=Y-(portrait?70:36);lx=portrait?x+dir*68:X-48
+    const bend=x+dir*21
+    d=elbows([A,[bend,y],[bend,ly],[X,ly],B])
   }else if(!dir){
     ly=y+48;lx=X+q.dir*58
     d=elbows([A,[x,ly],[lx,ly],[lx,Y],B])
   }else if(dir===-q.dir&&dx*dir>60){
     if(Math.abs(dx)>W+240&&Math.abs(dy)<H){
-      ly=Math.max(pos(a).y,pos(b).y)+H+56
-      d=elbows([A,[x+dir*46,y],[x+dir*46,ly],[X-dir*46,ly],[X-dir*46,Y],B])
+      ly=Math.max(pos(a).y,pos(b).y)+H+(project.nodes.some(n=>n.type==='glass')?43:56)
+      d=elbows([A,[x+dir*19,y],[x+dir*19,ly],[X-dir*46,ly],[X-dir*46,Y],B])
     }else{
       const t=dx*.46
       d=`M${A} C${x+t},${y} ${X-t},${Y} ${B}`
@@ -179,21 +187,23 @@ function route(a,b){
   return {d,lx,ly,end:q}
 }
 function drawLinks(cursor){
-  let svg=''
+  let svg='',labels=''
   for(const e of result.links){
     const a=node(e.from),b=node(e.to),{d,lx,ly,end}=route(a,b)
-    const key=edgeKey(e),txt=fmt(e.rate)+' kg/min',width=Math.max(83,txt.length*6.9+19)
+    const key=edgeKey(e),txt=fmt(e.rate)+' kg/min',width=Math.max(83,txt.length*(innerWidth<=610?7.4:6.9)+16)
+    const lanes=e.lanes>1?'<text class="lanes" y="-19">'+e.lanes+'× '+mk(project.mk)+'</text>':''
     const angle=end.dir===0?90:end.dir<0?0:180
     svg+=`<g data-edge="${key}" ${color(e.type)} class="edge ${e.rate<EPS?'empty':''} ${selected===key?'chosen':''}" tabindex="0" role="button" aria-label="${T[e.type].name}, ${txt}. Editar esteira">
       <path d="${d}" class="hit"/><path class="track" d="${d}"/><path class="flow" d="${d}"/>
       <path class="tip" transform="translate(${end.x+end.dir*16} ${end.y-(end.dir?0:16)}) rotate(${angle})" d="M-5 -5L1 0 -5 5"/>
-      <g transform="translate(${lx} ${ly})"><rect x="${-width/2}" y="-12" width="${width}" height="24" rx="7"/><text y="4">${txt}</text></g></g>`
+    </g>`
+    labels+=`<g data-edge="${key}" ${color(e.type)} class="edge ${selected===key?'chosen':''}" transform="translate(${lx} ${ly})">${lanes}<rect x="${-width/2}" y="-12" width="${width}" height="24" rx="7"/><text y="4">${txt}</text></g>`
   }
   if(cursor&&wire){
-    const p=point(node(wire.id),wire.port==='out',wire.port)
+    const p=point(node(wire.id),wire.port==='out',wire.port==='sale'?undefined:wire.port)
     svg+=`<path d="M${p.x},${p.y} C${p.x+70*p.dir},${p.y} ${cursor.x-70*p.dir},${cursor.y} ${cursor.x},${cursor.y}" class="ghostLine"/>`
   }
-  $('belts').innerHTML=svg
+  $('belts').innerHTML=svg+labels
 }
 function render(){
   result=solve(project)
@@ -227,6 +237,7 @@ function frame(){
   autoFit=true;transform()
 }
 function zoomTo(f,x=stage.clientWidth/2,y=stage.clientHeight/2){
+  preInspect=null
   const z=Math.max(.06,Math.min(f,2.7))
   tx=x-(x-tx)*z/scale;ty=y-(y-ty)*z/scale;scale=z;autoFit=false;transform()
 }
@@ -238,7 +249,7 @@ function local(e){
 function showNode(n){
   const a=pos(n),w=stage.clientWidth,h=stage.clientHeight
   const available=w-(w>820?350:0)
-  if(scale<.72||a.x*scale+tx<8||(a.x+W)*scale+tx>available-8||a.y*scale+ty<45||(a.y+H)*scale+ty>h-54){
+  if(w<=820||scale<.72||a.x*scale+tx<8||(a.x+W)*scale+tx>available-8||a.y*scale+ty<45||(a.y+H)*scale+ty>h-54){
     scale=Math.max(.9,Math.min(1.25,scale))
     tx=available/2-(a.x+W/2)*scale;ty=(w>820?h/2:h*.25)-(a.y+H/2)*scale
     autoFit=false;transform()
@@ -328,7 +339,13 @@ function finishWire(n,port){
   wire=selected=null;edit(()=>link(...endpoints))
 }
 function cancelWire(){wire=null;drawLinks();highlight()}
+let preInspect
 function select(id){
+  if(selected===null&&id!==null)preInspect={tx,ty,scale,autoFit}
+  if(selected!==null&&id===null&&preInspect){
+    ;({tx,ty,scale,autoFit}=preInspect);preInspect=null
+    if(autoFit)frame();else transform()
+  }
   if(wire)cancelWire()
   selected=id
   all('.node').forEach(c=>c.classList.toggle('selected',+c.dataset.node===id))
@@ -369,19 +386,21 @@ function showInspector(){
       for(const [kind,need] of Object.entries(n.need)){
         const received=n.got[kind],missing=need-received
         html+=`<div class="resource" ${color(kind)}>${line(T[kind].name,fmt(received)+' / '+fmt(need)+' kg')}<div class="bar"><div style="width:${100*received/need}%"></div></div>`
+        if(T[kind].rate)html+='<small class="req">Para 100% · '+Math.ceil(need/T[kind].rate-1e-7)+' × '+T[kind].title+'</small>'
         if(missing>EPS){
           const needed=Math.ceil(missing/(T[kind].rate||1)-1e-7)
           html+=`<small>Faltam ${fmt(missing)} kg/min</small>`+button('plus',kind==='dust'?'Adicionar entrada de '+fmt(needed)+' kg/min':'Adicionar '+needed+' × '+T[kind].title,'feed:'+kind,'mini')
         }
         html+='</div>'
       }
-      html+='<h3>Produção por minuto</h3>'+line(t.name,fmt(n.output)+' / '+fmt(n.capacity)+' kg')+line('Produção por máquina',fmt(t.rate)+' kg/min')
+      html+='<h3>Produção por minuto</h3>'+line(t.name,fmt(n.output)+' / '+fmt(n.capacity)+' kg')+line('Capacidade por máquina',fmt(t.rate)+' kg/min')
     }else if(sale){
       html+=line('Itens/min',fmt(n.items)+' / '+fmt(n.capacity))+line('Bônus de venda','+'+project.bonus+'%')+line('Receita por minuto',cash(n.revenue))+'<h3>Materiais vendidos por minuto</h3>'
       for(const [kind,v] of Object.entries(n.got))html+=line(T[kind].name+' · '+fmt(v)+' kg',cash(v*result.multiplier*T[kind].price))
       if(!n.ins.length)html+=note('Ligue a saída de um equipamento a esta entrada para vender.')
     }else html+=note('Use a coleta medida dos seus robôs. A entrada soma os receptores que alimentam este grupo.')+line('Poeira utilizada',fmt(n.used)+' kg/min')
     if(!sale)html+=line('Sem destino',fmt(n.spare)+' kg/min')+line('Venda por kg',cash(t.price*result.multiplier))
+    if(!sale)html+=button('layout','Dimensionar linha completa','sizing','btn wide')
     html+='<h3>Conexões</h3>'
     for(const i of [...n.ins,...n.outs]){
       const e=result.links[i],out=e.from===n.id,other=node(out?e.to:e.from)
@@ -405,7 +424,8 @@ inspector.onclick=e=>{
   const action=e.target.closest('[data-do]')?.dataset.do,n=node(selected)
   if(!action)return
   if(action==='close')select(null)
-  if(action==='remove')remove(selected)
+  if(action==='sizing')sizeDialog(n.type==='dust'?'refined':n.type,n.type==='dust'?'dust':'machines',n.qty)
+  if(action==='remove'){const id=selected;select(null);remove(id)}
   if(action==='flip')edit(()=>portrait?n.mrev=!n.mrev:n.rev=!n.rev)
   if(action.startsWith('feed:'))addNode(action.split(':')[1],null,n)
   if(action.startsWith('edge:'))select(action.slice(5))
@@ -424,8 +444,44 @@ function modal(title,body){
   if(!dialog.open)dialog.showModal()
   dialog.scrollTop=0
 }
+function sizeDialog(key='refined',mode='dust',amount=result.totals.dust||300){
+  modal('Dimensionar uma linha',`<form id="sizing">
+    <label>Produto para venda<select id="product">${kinds.slice(0,-1).map(t=>`<option value="${t}" ${t===key?'selected':''}>${T[t].name}</option>`).join('')}</select></label>
+    <label>Calcular a partir de<select id="basis"><option value="dust">Poeira disponível (kg/min)</option><option value="output">Saída desejada (kg/min)</option><option value="machines">Quantidade de máquinas finais</option></select></label>
+    ${field('amount','Quantidade',amount,1000000)}
+    <div id="estimate"></div>
+    <button id="generate" class="btn primary">Montar esta linha</button></form>`+
+    note('O modelo substitui o mapa atual. Use Desfazer para voltar. As quantidades são arredondadas para cima e podem deixar capacidade livre.'))
+  $('basis').value=mode
+  let plan
+  function preview(){
+    const k=$('product').value
+    const machineOption=$('basis').lastElementChild
+    machineOption.disabled=!isMachine(k)
+    machineOption.textContent=isMachine(k)?'Máquinas finais · '+T[k].title:'Quantidade de máquinas finais'
+    if(!isMachine(k)&&$('basis').value==='machines')$('basis').value='dust'
+    try{
+      plan=sizeLine(k,+$('amount').value,$('basis').value,project.mk,project.bonus)
+      const {totals}=solve(plan)
+      $('estimate').innerHTML='<div class="summary">'+line('Poeira necessária',fmt(totals.dust)+' kg/min')+
+        line('Saída de '+T[k].name.toLowerCase(),fmt(totals.sold)+' kg/min')+
+        line('Receita por minuto',cash(totals.revenue))+'</div>'+
+        '<h3>Equipamentos · '+mk(project.mk)+'</h3>'+
+        plan.nodes.slice(1).map(n=>line(n.type==='sale'?'Entradas da base':T[n.type].title,fmt(n.qty))).join('')+
+        line('Esteiras entre grupos',fmt(plan.edges.reduce((s,e)=>s+e.lanes,0)))+
+        (totals.spare>EPS?note('Sobram '+fmt(totals.spare)+' kg/min devido ao arredondamento da entrada de poeira.'):'')
+      $('generate').disabled=false
+    }catch(err){
+      plan=null;$('estimate').textContent=err.message;$('generate').disabled=true
+    }
+  }
+  $('sizing').oninput=preview
+  $('sizing').onsubmit=e=>{e.preventDefault();if(plan)replace(plan)}
+  preview()
+}
+
 function models(){
-  modal('Modelos de fábrica',note('Abra uma linha pronta para editar. Use Desfazer para recuperar o mapa anterior.')+
+  modal('Modelos de fábrica',button('settings','Dimensionar pela coleta ou pelas máquinas','size','btn primary wide')+note('Abra uma linha pronta para editar. Use Desfazer para recuperar o mapa anterior.')+
    '<div class="modelList">'+Object.entries(templates).map(([key,name])=>{
      const t=solve(preset(key)).totals
      return `<button data-do="model:${key}">${key==='empty'?icon('plus'):art(key)}<span><b>${name}</b><small>${key==='empty'?'Começar do zero':fmt(t.dust)+' kg/min de poeira · '+fmt(t.sold)+' kg/min vendidos'}</small></span>${icon('right')}</button>`
@@ -496,7 +552,10 @@ function incoming(){
     const [name,mk,bonus,nodes,edges]=JSON.parse(new TextDecoder().decode(bytes))
     const p={version:1,name,mk,bonus,nodes:nodes.map(([id,i,qty,x,y,rev,mx,my,mrev])=>({id,type:kinds[i],qty,x,y,rev:!!rev,mx,my,mrev:!!mrev})),edges:edges.map(([from,to,lanes,cap])=>({from,to,lanes,cap}))}
     if(!valid(p))throw Error()
-    replace(p);notify('Cópia aberta. Desfaça para recuperar o projeto anterior.')
+    if(stored&&localStorage.getItem(storage)&&JSON.stringify(p)!==JSON.stringify(project)){
+      modal('Abrir projeto compartilhado?',note('“'+esc(name)+'” vai substituir a fábrica salva neste navegador. Você pode desfazer a troca ou exportar a fábrica atual primeiro.')+button('download','Exportar fábrica atual','export','btn wide')+'<button id="acceptLink" class="btn primary wide">Abrir cópia</button>')
+      $('acceptLink').onclick=()=>replace(p)
+    }else replace(p)
   }catch{notify('Não foi possível abrir este link.')}
   history.replaceState(null,'',location.pathname)
 }
@@ -526,6 +585,7 @@ dialog.onclick=async e=>{
   if(a==='export')download()
   if(a==='import')$('file').click()
   if(a==='settings')settings()
+  if(a==='size')sizeDialog()
   if(a==='help')help()
   if(a.startsWith('show:')){dialog.close();select(+a.split(':')[1])}
   if(a.startsWith('model:'))replace(preset(a.split(':')[1]))
@@ -597,7 +657,7 @@ function startPointer(e){
   if(tile)drag={...start,kind:'tile',type:tile.dataset.type}
   else if(wire&&el){drag={...start,kind:'target',id,port}}
   else if(port){
-    select(null);wire={id,port};highlight()
+    preInspect=null;select(null);wire={id,port};highlight()
     drag={...start,kind:'wire'}
   }else if(el){
     drag={...start,kind:'node',id,a:{...pos(node(id))},before:JSON.stringify(project)}
@@ -618,7 +678,7 @@ function movePointer(e){
   const dx=e.clientX-drag.start.x,dy=e.clientY-drag.start.y
   drag.moved=true
   if(drag.kind==='pan'){
-    stage.classList.add('panning');tx=drag.tx+dx;ty=drag.ty+dy;autoFit=false;transform()
+    preInspect=null;stage.classList.add('panning');tx=drag.tx+dx;ty=drag.ty+dy;autoFit=false;transform()
   }
   if(drag.kind==='tile'){
     if(!drag.ghost){
@@ -633,7 +693,17 @@ function movePointer(e){
     const n=node(drag.id),el=card(n.id)
     const x=clamp(drag.a.x+dx/scale),y=clamp(drag.a.y+dy/scale)
     locate(n,x,y);el.style.left=x+'px';el.style.top=y+'px';el.classList.add('moving')
-    autoFit=false;drawLinks()
+    autoFit=false
+    for(const v of project.nodes){
+      const root=card(v.id)
+      for(const pin of all('.port',root)){
+        const k=pin.dataset.port
+        const c=point(v,k==='out',k==='out'?v.type:k==='sale'?undefined:k)
+        pin.className='port '+(!c.dir?'vertical':c.dir===1?'east':'west')
+        pin.style.top=c.y-pos(v).y+'px';pin.style.left=c.dir?'':c.x-pos(v).x-16+'px'
+      }
+    }
+    drawLinks()
   }
   if(drag.kind==='wire'){
     const p=local(e)
@@ -651,7 +721,11 @@ function endPointer(e){
   const p=local(e)
   if(d.kind==='tile'){
     if(!d.moved)addNode(d.type)
-    else if(p.x>=0&&p.y>=0&&p.x<=stage.clientWidth&&p.y<=stage.clientHeight)addNode(d.type,world(p.x,p.y))
+    else if(p.x>=0&&p.y>=0&&p.x<=stage.clientWidth&&p.y<=stage.clientHeight){
+      const margin=H/2*scale+8,side=W/2*scale+10
+      const drop=world(Math.max(side,Math.min(p.x,stage.clientWidth-side)),Math.max(margin,Math.min(p.y,stage.clientHeight-margin)))
+      addNode(d.type,drop)
+    }
   }
   if(d.kind==='node'){
     if(d.moved){remember(d.before);render()}
