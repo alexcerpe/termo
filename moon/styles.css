@@ -374,6 +374,10 @@ a{color:var(--yellow);font-size:13px}
 .edge .track{stroke-width:2.8px;opacity:.59}
 .edge .flow{stroke-dasharray:4 24;stroke-width:4px;animation-name:transfer}
 .edge text.lanes{font-size:11px;letter-spacing:0;fill:#b9c5d9}
+.edge text.unit{font-size:11.5px;paint-order:stroke;stroke:#0e1320;stroke-width:4px}
+.output.compact span{font-size:12px}
+.output.compact b{font-size:13.5px}
+.output.compact span .ic,.output.compact span i{display:none}
 .edge.at-cap text.lanes{fill:#ffcf67}
 .edge.limited{--c:#ff865e!important}
 .edge.limited rect{stroke:#ff825a;fill:#382422}

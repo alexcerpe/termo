@@ -146,7 +146,8 @@ function station(n){
     `<button class="source" data-do="inspect">${fmt(q)} ${icon('edit')}</button><small>kg/min</small>`:
     `<div class="counter">${button('minus','Diminuir','dec')}<button data-do="inspect" aria-label="Quantidade">${q}</button>${button('plus','Aumentar','inc')}</div>`}
     ${machine?`<small class="load ${low?'low':''}">${fmt(n.load*100)}%</small>`:sale?`<small>${fmt(n.items)} itens/min</small>`:''}</div>`
-  const footer=`<div class="output"><span>${sale?icon('trend'):'<i></i>'}${sale?'Receita':t.name}</span><b>${sale?cash(n.revenue):fmt(n.output)} <em>${sale?'/min':'kg/min'}</em></b></div>`
+  const tight=sale?n.revenue>=10000:k==='panel'&&n.output>=100
+  const footer=`<div class="output${tight?' compact':''}"><span>${sale?icon('trend'):'<i></i>'}${sale?'Receita':t.name}</span><b>${sale?cash(n.revenue):fmt(n.output)} <em>${sale?'/min':'kg/min'}</em></b></div>`
   const ports=(dust?'':sale?port(n,false):Object.keys(t.inputs).map(type=>port(n,false,type)).join(''))+(sale?'':port(n,true,k))
   return `<article class="node ${rig?'hasFleet':''} ${alert?'problem':''} ${selected===id?'selected':''}" id="n${id}" data-node="${id}" tabindex="0" aria-label="${t.title}, ${fmt(n.output)} kg por minuto" style="left:${a.x}px;top:${a.y}px;--c:${t.color}">${head}${rig?fleetCard(n):'<div class="machine">'+art(k)+count+'</div>'}${footer}${ports}</article>`
 }
@@ -166,7 +167,7 @@ function route(a,b){
   const p=point(a,true,a.type),q=point(b,false,b.type==='sale'?undefined:a.type)
   const {x,y,dir}=p,X=q.x,Y=q.y,dx=X-x,dy=Y-y
   const A=[x,y],B=[X,Y],cx=(x+X)/2,cy=(y+Y)/2
-  let d,lx=cx,ly=cy
+  let d,lx=cx,ly=cy,clearance=Infinity
   if(!dir&&!q.dir&&Math.abs(dx)>200){
     ly=Y-29;lx=X+Math.sign(dx)*-54
     d=elbows([A,[x,ly],[X,ly],B])
@@ -184,6 +185,7 @@ function route(a,b){
       ly=Math.max(pos(a).y,pos(b).y)+H+(project.nodes.some(n=>n.type==='glass')?43:56)
       d=elbows([A,[x+dir*19,y],[x+dir*19,ly],[X-dir*46,ly],[X-dir*46,Y],B])
     }else{
+      if(Math.abs(dy)<62)clearance=Math.abs(dx)-36
       const t=dx*.46
       d=`M${A} C${x+t},${y} ${X-t},${Y} ${B}`
     }
@@ -196,13 +198,18 @@ function route(a,b){
     lx=(x1+x2)/2
     d=elbows([A,[x1,y],[x1,ly],[x2,ly],[x2,Y],B])
   }
-  return {d,lx,ly,end:q}
+  return {d,lx,ly,end:q,clearance}
 }
 function drawLinks(cursor){
   let svg='',labels=''
   for(const e of result.links){
-    const a=node(e.from),b=node(e.to),{d,lx,ly,end}=route(a,b)
-    const key=edgeKey(e),txt=fmt(e.rate)+' kg/min',width=Math.max(83,txt.length*(innerWidth<=610?7.4:6.9)+16)
+    const a=node(e.from),b=node(e.to),{d,lx,ly,end,clearance}=route(a,b)
+    const key=edgeKey(e),number=fmt(e.rate),txt=number+' kg/min'
+    // Keep digits and touch targets clear of both sockets on short runs.
+    const wide=Math.max(83,txt.length*(innerWidth<=610?7.25:6.1)+12)
+    const compact=wide>clearance
+    const width=compact?Math.max(66,number.length*7.7+12):wide
+    const caption=compact?`<text y="4">${number}</text><text y="27" class="unit">kg/min</text>`:`<text y="4">${txt}</text>`
     const lanes='<text class="lanes" y="-19">'+(e.lanes>1?e.lanes+'× ':'')+mk(e.tier)+' · '+(e.blocked?'limite':(e.fill<1-EPS?Math.floor(e.fill*100):100)+'%')+'</text>'
     const level=e.blocked?'limited':e.fill>=1-EPS?'at-cap':'' 
     const angle=end.dir===0?90:end.dir<0?0:180
@@ -210,7 +217,7 @@ function drawLinks(cursor){
       <path d="${d}" class="hit"/><path class="rail" d="${d}"/><path class="track" d="${d}"/><path class="flow" d="${d}"/>
       <path class="tip" transform="translate(${end.x+end.dir*16} ${end.y-(end.dir?0:16)}) rotate(${angle})" d="M-5 -5L1 0 -5 5"/>
     </g>`
-    labels+=`<g data-edge="${key}" ${color(e.type)} class="edge ${level} ${selected===key?'chosen':''}" transform="translate(${lx} ${ly})">${lanes}<rect x="${-width/2}" y="-12" width="${width}" height="24" rx="7"/><text y="4">${txt}</text></g>`
+    labels+=`<g data-edge="${key}" ${color(e.type)} class="edge ${level} ${selected===key?'chosen':''}" transform="translate(${lx} ${ly})">${lanes}<rect x="${-width/2}" y="-12" width="${width}" height="24" rx="7"/>${caption}</g>`
   }
   if(cursor&&wire){
     const p=point(node(wire.id),wire.port==='out',wire.port==='sale'?undefined:wire.port)
@@ -245,7 +252,7 @@ function frame(){
     top=Math.min(top,ly-16);bottom=Math.max(bottom,ly+16)
   }
   const pad=portrait?12:Math.min(42,w*.026)
-  scale=Math.max(.06,Math.min((w-pad*2)/(right-left),(h-(portrait?122:151))/(bottom-top),1.22))
+  scale=Math.max(.06,Math.min((w-pad*2)/(right-left),(h-(portrait?(innerWidth<=610?122:144):151))/(bottom-top),1.22))
   tx=(w-(right+left)*scale)/2;ty=(h-(top+bottom)*scale)/2-(portrait?2:3)
   autoFit=true;transform()
 }
@@ -573,7 +580,7 @@ function fleetDialog(source,build=false){
       $('forecast').innerHTML='<div class="summary">'+
         line(modeName[mode],fmt(m.raw)+' kg/min')+
         line('Saída por receptor',fmt(m.per)+' kg/min')+
-        line('Receptores necessários',fmt(m.minimum))+
+        line(mode==='peak'?'Receptores para o pico':'Receptores necessários',fmt(m.minimum))+
         line('Para a fábrica',fmt(m.available)+' kg/min')+'</div>'+
         (m.blocked>EPS?note('Faltam '+(m.minimum-m.receivers)+' receptores para escoar mais '+fmt(m.blocked)+' kg/min.'):'')
       plan=null
@@ -581,7 +588,7 @@ function fleetDialog(source,build=false){
         plan=sizeFleet($('fleetProduct').value,data,tier,project.bonus)
         const {totals:t}=solve(plan)
         $('buildNote').innerHTML=line('Máquinas de produção',fmt(t.machines))+
-          line('Entradas da base',plan.nodes.at(-1).qty)+line('Receita '+(mode==='peak'?'teórica':'prevista'),cash(t.revenue)+'/min')+
+          line('Entradas da base',plan.nodes.at(-1).qty)+line('Bônus de venda','+'+project.bonus+'%')+line('Receita '+(mode==='peak'?'teórica':'prevista'),cash(t.revenue)+'/min')+
           note('Substitui o mapa atual. Use Desfazer para recuperar o anterior.')
       }
       $('applyFleet').disabled=false
@@ -634,7 +641,9 @@ function speedDialog(){
   const preview=()=>{
     try{
       const {totals:t,transport:g}=solve(getPlan())
-      $('beltPreview').innerHTML=line('Saída prevista',fmt(t.sold)+' kg/min')+line('Limites de transporte',g.issues.length)+
+      $('beltPreview').innerHTML=line('Saída prevista',fmt(t.sold)+' kg/min')+
+        (t.robots?line('Receptores na montagem',fmt(t.receivers))+(t.held>EPS?line('Retida nos robôs',fmt(t.held)+' kg/min'):''):'')+
+        line('Limites de transporte',g.issues.length)+
         line('Receita'+(t.peak?' teórica':''),cash(t.revenue)+'/min')
       $('speedForm').querySelector('button').disabled=false
     }catch(err){$('beltPreview').textContent=err.message;$('speedForm').querySelector('button').disabled=true}
@@ -1109,7 +1118,7 @@ try{
 function resize(){
   const vertical=stage.clientWidth<stage.clientHeight*.98;stage.classList.toggle('portrait',vertical)
   if(vertical!==portrait){portrait=vertical;render();frame()}
-  else if(autoFit)frame()
+  else{drawLinks();if(autoFit)frame()}
 }
 menu();render();resize();incoming()
 window.addEventListener('hashchange',incoming)
