@@ -15,8 +15,13 @@ for (const t of Object.values(TYPES)) if(t.seconds) t.rate=t.batch*60/t.seconds
 export const kinds=Object.keys(TYPES)
 export const bonuses=[0,6,12,18,28]
 export const isMachine=t=>!!TYPES[t]?.inputs
+export const junction=n=>n?.type==='split'||n?.type==='merge'
+export const material=n=>junction(n)?n.material:n.type
+export const junctions={split:'Divisor',merge:'Unificador'}
+export const label=n=>junctions[n.type]||TYPES[n.type]?.title
+export const inputTypes=n=>junction(n)?[n.material]:Object.keys(TYPES[n.type]?.inputs||{})
 export function compatible(a,b){
-  return !!a&&!!b&&a.type!=='sale'&&(b.type==='sale'||!!TYPES[b.type]?.inputs?.[a.type])
+  return !!a&&!!b&&a.type!=='sale'&&(b.type==='sale'||inputTypes(b).includes(material(a)))
 }
 export const edgeKey=e=>e.from+'-'+e.to
 export function valid(p){
@@ -25,11 +30,12 @@ export function valid(p){
   if (!Array.isArray(p.nodes)||p.nodes.length>80||!Array.isArray(p.edges)||p.edges.length>160)return false
   const map=new Map()
   for(const n of p.nodes){
-    if(!n||!integer(n.id)||map.has(n.id)||!kinds.includes(n.type)||!integer(n.qty,n.type==='dust'?1000000:9999)
+    if(!n||!integer(n.id)||map.has(n.id)||!(kinds.includes(n.type)||junction(n))||!integer(n.qty,n.type==='dust'?1000000:9999)
       ||![n.x,n.y,n.mx,n.my].every(v=>Number.isFinite(v)&&Math.abs(v)<=50000)
       ||typeof n.rev!=='boolean'||typeof n.mrev!=='boolean')return false
     if(n.fleet!=null&&(n.type!=='dust'||!validFleet(n.fleet)))return false
     if(n.intakeMk!=null&&(n.type!=='sale'||!integer(n.intakeMk,8)))return false
+    if(junction(n)&&(!kinds.slice(0,-1).includes(n.material)||(n.even!=null&&typeof n.even!=='boolean')))return false
     map.set(n.id,n)
   }
   const seen=new Set()
@@ -39,7 +45,20 @@ export function valid(p){
     if(e.mk!=null&&!integer(e.mk,8))return false
     seen.add(edgeKey(e))
   }
-  return true
+  // The material graph used to be acyclic by construction. New junctions
+  // can join other junctions, but they must never feed their own input.
+  const done=new Set(),path=new Set()
+  function visit(n){
+    if(done.has(n.id))return true
+    if(path.has(n.id))return false
+    const outs=p.edges.filter(e=>e.from===n.id),ins=p.edges.filter(e=>e.to===n.id)
+    if(outs.length>(n.type==='split'?3:1)||ins.length>(n.type==='merge'?3:1))return false
+    path.add(n.id)
+    for(const e of outs)if(junction(map.get(e.to))&&!visit(map.get(e.to)))return false
+    done.add(n.id);path.delete(n.id)
+    return true
+  }
+  return p.nodes.every(n=>!junction(n)||visit(n))
 }
 export const templates={refined:'Fábrica de pedra lisa',panel:'Painéis de vidro',glass:'Vidro lunar',gravel:'Linha de brita',stone:'Prensa de pedra',sand:'Produção de areia',dust:'Venda de poeira',empty:'Novo projeto'}
 export function preset(key='refined'){
@@ -107,16 +126,24 @@ function maximize(rows,objective){
 function runNetwork(p,unlimited=false){
   if(!valid(p))throw Error('Projeto inválido')
   const by={},rows=[],objective=p.edges.map(()=>0)
+  // In the relaxed solve, prefer unused installed capacity before any
+  // expansion. Overflow is charged in equivalent belts / base intakes.
+  function transport(terms,capacity,unit){
+    if(unlimited){
+      const index=objective.push(-.1/unit)-1
+      rows.push([[...terms,[index,-1]],capacity])
+    }else rows.push([terms,capacity])
+  }
   const belt=BELTS[p.mk-1],multiplier=1+p.bonus/100
-  const totals={robots:0,receivers:0,held:0,raw:0,peak:false,lanes:0,dust:0,sold:0,items:0,revenue:0,kw:0,machines:0,spare:0}
+  const totals={robots:0,junctions:0,receivers:0,held:0,raw:0,peak:false,lanes:0,dust:0,sold:0,items:0,revenue:0,kw:0,machines:0,spare:0}
   for(const n of p.nodes){
-    const t=TYPES[n.type],maker=isMachine(n.type)
+    const t=TYPES[material(n)],maker=isMachine(n.type)
     const fleetData=n.fleet?collection(n.fleet,belt):null
     // Each base input is fed by one last belt, which can be a different tier
     // after a merger. By default use the fastest connected tier.
     const incoming=p.edges.filter(e=>e.to===n.id).map(e=>e.mk??p.mk)
     const finalMk=n.intakeMk??(incoming.length?Math.max(...incoming):p.mk)
-    const capacity=fleetData?fleetData.available:(maker?t.rate:n.type==='sale'?BELTS[finalMk-1]:1)*n.qty
+    const capacity=junction(n)?0:fleetData?fleetData.available:(maker?t.rate:n.type==='sale'?BELTS[finalMk-1]:1)*n.qty
     const info=by[n.id]={...n,fleetData,finalMk,capacity,need:{},got:{},ins:[],outs:[],output:0,used:0,revenue:0,items:0,spare:0}
     if(maker){
       totals.kw+=t.kw*n.qty;totals.machines+=n.qty
@@ -132,28 +159,48 @@ function runNetwork(p,unlimited=false){
       totals.dust+=capacity;totals.raw+=fleetData?.raw??capacity
       if(fleetData){
         totals.robots+=n.fleet.j+n.fleet.r;totals.receivers+=fleetData.receivers
-        totals.held+=fleetData.blocked;totals.peak||=n.fleet.mode==='peak'
+        totals.held+=fleetData.blocked;totals.peak||=n.fleet.mode==='peak'||n.fleet.mode==='away';totals.away||=n.fleet.mode==='away'
       }
     }
   }
   const links=p.edges.map((e,i)=>{
-    const a=by[e.from],b=by[e.to],t=TYPES[a.type]
+    const a=by[e.from],b=by[e.to],t=TYPES[material(a)]
     const tier=e.mk??p.mk,speed=BELTS[tier-1],physical=e.lanes*speed*t.weight
     const limit=Math.min(physical,e.cap??Infinity)
     totals.lanes+=e.lanes
     a.outs.push(i);b.ins.push(i)
-    if(!unlimited||e.cap!=null)rows.push([[[i,1]],unlimited?e.cap:limit])
+    if(e.cap!=null)rows.push([[[i,1]],e.cap])
+    if(!unlimited||e.cap==null||e.cap>physical)transport([[i,1]],physical,speed*t.weight)
     if(b.type==='sale')objective[i]=t.price*1000
-    return {...e,type:a.type,tier,speed,physical,limit}
+    return {...e,type:material(a),tier,speed,physical,limit}
   })
+  // A connected factory with an available sales path runs at sustainable
+  // throughput. A chain still under construction can preview open outputs.
+  const feasible=n=>n.ready??=(n.type==='dust'||(junction(n)?n.ins.some(i=>feasible(by[links[i].from])):
+    inputTypes(n).every(k=>n.ins.some(i=>links[i].type===k&&feasible(by[links[i].from])))))
+  const outlet=n=>n.canSell??=(n.type==='sale'||n.outs.some(i=>{
+    const next=by[links[i].to]
+    return feasible(next)&&outlet(next)
+  }))
   for(const n of Object.values(by)){
     if(n.type==='sale'){
-      if(!unlimited)rows.push([n.ins.map(i=>[i,1/TYPES[links[i].type].weight]),n.capacity])
+      transport(n.ins.map(i=>[i,1/TYPES[links[i].type].weight]),n.capacity,BELTS[n.finalMk-1])
       continue
     }
     const outgoing=n.outs.map(i=>[i,1])
     if(n.type==='dust'){rows.push([outgoing,n.capacity]);continue}
+    if(junction(n)){
+      const net=[...outgoing,...n.ins.map(i=>[i,-1])]
+      rows.push([net,0],[net.map(([i,c])=>[i,-c]),0])
+      const arms=n.type==='split'?n.outs:n.ins
+      if(n.even)for(const i of arms.slice(1))rows.push([[[i,1],[arms[0],-1]],0],[[[i,-1],[arms[0],1]],0])
+      continue
+    }
     rows.push([[...outgoing,[n.index,-1]],0])
+    if(outlet(n)){
+      rows.push([[...outgoing.map(([i])=>[i,-1]),[n.index,1]],0])
+      objective[n.index]=0
+    }
     for(const [type,amount] of Object.entries(n.need)){
       const input=n.ins.filter(i=>links[i].type===type).map(i=>[i,1])
       input.push([n.index,-amount/n.capacity])
@@ -164,7 +211,7 @@ function runNetwork(p,unlimited=false){
   const x=maximize(rows,objective)
   links.forEach((e,i)=>{
     const a=by[e.from],b=by[e.to],t=TYPES[e.type]
-    e.rate=x[i];a.used+=x[i];b.got[a.type]=(b.got[a.type]||0)+x[i]
+    e.rate=x[i];a.used+=x[i];b.got[e.type]=(b.got[e.type]||0)+x[i]
     if(b.type==='sale'){
       b.output+=x[i];b.revenue+=x[i]*t.price*multiplier;b.items+=x[i]/t.weight
     }
@@ -173,6 +220,11 @@ function runNetwork(p,unlimited=false){
     if(n.type==='sale'){
       totals.sold+=n.output;totals.revenue+=n.revenue;totals.items+=n.items
       n.load=n.items/n.capacity
+    }else if(junction(n)){
+      n.output=n.used;n.capacity=Math.min(...[n.ins,n.outs].map(ids=>ids.reduce((v,i)=>v+links[i].limit,0)))
+      n.load=n.capacity?n.output/n.capacity:0
+      n.qty=Math.max(1,...(n.type==='split'?n.ins:n.outs).map(i=>links[i].lanes))
+      totals.junctions+=n.qty
     }else{
       n.output=n.type==='dust'?n.capacity:x[n.index]
       n.spare=Math.max(0,n.output-n.used);totals.spare+=n.spare
@@ -210,6 +262,13 @@ export function solve(p){
     n.blocked=n.minimum>n.qty
     if(n.blocked)issues.push(n.id)
   }
+  for(const e of actual.links){
+    e.manual=e.cap!=null&&e.cap<e.physical-1e-6&&e.rate>=e.cap-1e-6
+  }
+  const t=actual.totals
+  t.idleDust=Object.values(actual.by).filter(n=>n.type==='dust').reduce((a,n)=>a+n.spare,0)
+  t.processed=t.dust-t.idleDust
+  t.lostRevenue=Math.max(0,free.totals.revenue-t.revenue)
   actual.transport={issues,freeRevenue:free.totals.revenue,freeSold:free.totals.sold}
   return actual
 }

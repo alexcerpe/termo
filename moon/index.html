@@ -8,19 +8,21 @@
   <meta name="description" content="Monte sua fábrica no Moon Sweepers. Conecte máquinas, dimensione as esteiras e calcule consumo, produção e receita por minuto.">
   <link rel="icon" href="/moon/assets/moon.svg">
   <link rel="stylesheet" href="/moon/styles.css">
+  <link rel="stylesheet" href="/moon/studio.css">
   <link rel="preload" as="font" type="font/ttf" href="/moon/assets/700.ttf" crossorigin>
   <script type="module" src="/moon/app.mjs"></script>
 </head>
 <body>
 <header>
   <div class="brand"><img src="/moon/assets/moon.svg" alt="">Moonflow</div>
-  <button id="project" title="Gerenciar projeto"><span id="projectName">Fábrica de pedra lisa</span><i data-i="down"></i></button>
+  <button id="project" title="Meus projetos"><span id="projectName">Fábrica de pedra lisa</span><i data-i="down"></i></button>
   <span id="saved" title="Salvo neste navegador"><i data-i="cloud"></i><span>Salvo</span></span>
   <div class="spacer"></div>
   <div class="history">
     <button class="icon" id="undo" aria-label="Desfazer" title="Desfazer (Ctrl Z)"><i data-i="undo"></i></button>
     <button class="icon" id="redo" aria-label="Refazer" title="Refazer (Ctrl Shift Z)"><i data-i="redo"></i></button>
   </div>
+  <button class="btn" id="plan" title="Planejar, comparar e expandir" aria-label="Planejar"><i data-i="chart"></i><span>Planejar</span></button>
   <button class="btn" id="models" title="Modelos" aria-label="Modelos"><i data-i="grid"></i><span>Modelos</span></button>
   <button class="btn primary" id="share" title="Compartilhar projeto" aria-label="Compartilhar projeto"><i data-i="share"></i><span>Compartilhar</span></button>
 </header>
@@ -31,12 +33,15 @@
     <button id="help"><i data-i="help"></i>Como usar<i data-i="right"></i></button>
   </aside>
   <div id="workspace">
+    <button class="icon" id="collapseStats" aria-label="Alternar indicadores" aria-expanded="true" title="Recolher indicadores"><i data-i="down"></i></button>
     <section id="stats" aria-label="Indicadores da fábrica"></section>
+    <button id="summaryStrip" title="Ver balanço da fábrica"></button>
     <div id="stage">
-      <div id="sky"></div>
+      <div id="sky"></div><div id="stars"></div>
       <div id="dots"></div>
       <div id="camera">
         <svg id="belts" viewBox="0 0 1 1" width="1" height="1"></svg>
+        <div id="guides"></div>
         <div id="stations"></div>
       </div>
       <div id="empty" hidden><img src="/moon/assets/dust.webp" alt=""><h2>Comece com a poeira</h2><p>Arraste equipamentos para o mapa ou escolha um modelo de produção.</p><button class="primary btn" id="start">Adicionar entrada</button></div>
@@ -55,6 +60,17 @@
         <button id="zoom" aria-label="Redefinir zoom" title="Voltar a 100%">100%</button>
         <button class="icon" id="plus" aria-label="Aumentar zoom" title="Aumentar zoom"><i data-i="plus"></i></button>
         <button class="icon" id="fit" title="Enquadrar fábrica (F)" aria-label="Enquadrar fábrica"><i data-i="fit"></i></button>
+      </div>
+      <div class="mapTools float">
+        <button class="icon" id="pick" aria-label="Selecionar módulo" title="Selecionar módulo" aria-pressed="false"><i data-i="select"></i></button>
+        <button class="icon" id="mapToggle" aria-label="Minimapa" title="Minimapa" aria-pressed="false"><i data-i="map"></i></button>
+      </div>
+      <div id="mini" hidden role="group" aria-label="Minimapa da fábrica"></div>
+      <div id="pickBar" class="float" hidden>
+        <span id="pickCount"></span>
+        <button id="allPick">Todos</button>
+        <button id="copyPick" class="btn primary"><i data-i="copy"></i>Duplicar</button>
+        <button class="icon" id="cancelPick" title="Cancelar seleção" aria-label="Cancelar seleção"><i data-i="close"></i></button>
       </div>
       <button class="btn primary" id="add"><i data-i="plus"></i>Equipamentos</button>
       <div class="bottomRight">

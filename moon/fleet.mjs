@@ -5,6 +5,9 @@ export const ROBOTS = {
   r:{name:'R.O.N.I.',art:'roni',width:8,speed:5,bin:500}
 }
 export const MAX_DENSITY=0.1
+// Away from the player, the documented JOONAS sweep is 4.41 m²/s.
+// RONI has no confirmed offline rate. A supplied measurement supersedes its ceiling.
+export const AWAY_J=4.41*60*MAX_DENSITY
 export const RECEIVER={interval:0.35,bin:100,unit:1}
 export const peak=k=>ROBOTS[k].width*ROBOTS[k].speed*60*MAX_DENSITY
 export function defaultFleet(){
@@ -14,15 +17,17 @@ export function validFleet(f){
   const count=v=>Number.isInteger(v)&&v>=0&&v<=9999
   const rate=v=>Number.isFinite(v)&&v>0&&v<=1000000
   if(!f||!count(f.j)||!count(f.r)||!(f.j+f.r)||!count(f.receivers))return false
-  if(!['peak','unit','sample'].includes(f.mode))return false
+  if(!['peak','unit','sample','away'].includes(f.mode))return false
   if(f.mode==='unit'&&((f.j&&!rate(f.jRate))||(f.r&&!rate(f.rRate))))return false
+  if(f.mode==='away'&&f.rRate!=null&&!rate(f.rRate))return false
   if(f.mode==='sample'&&(!rate(f.kg)||!rate(f.minutes)))return false
   return true
 }
 export function collection(f,belt){
   if(!validFleet(f))throw Error('Informe a frota e as medições dos robôs em uso.')
+  const unit=k=>f.mode==='away'?(k==='j'?AWAY_J:f.rRate??peak('r')):f.mode==='unit'?f[k+'Rate']:peak(k)
   const raw=f.mode==='sample'?f.kg/f.minutes:
-    ['j','r'].reduce((sum,k)=>sum+(f[k]?f[k]*(f.mode==='unit'?f[k+'Rate']:peak(k)):0),0)
+    ['j','r'].reduce((sum,k)=>sum+(f[k]?f[k]*unit(k):0),0)
   const per=Math.min(belt*RECEIVER.unit,60*RECEIVER.unit/RECEIVER.interval)
   const minimum=Math.max(1,Math.ceil(raw/per-1e-9))
   if(!Number.isFinite(raw)||raw<=0||raw>1e6||minimum>9999)throw Error('Divida a frota em grupos menores.')
