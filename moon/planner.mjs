@@ -61,6 +61,50 @@ export function removeBottlenecks(p,r=solve(p)){
   return q
 }
 
+// A standard line consumes dust directly at one or two destinations. Each
+// source needs at least ceil(rate / belt) lanes. With two destinations a
+// contiguous allocation splits only one source and costs at most one more.
+// Search the feasible ranges of flow for an allocation at the lower bound.
+export function inputLanes(rates,demand,belt){
+  const up=v=>Math.max(1,Math.ceil(v/belt-1e-8)),eps=1e-7
+  const counts=rates.map(up)
+  if(demand.length===1)return counts.map(k=>[k])
+  const order=rates.map((_,i)=>i).sort((a,b)=>rates[b]-rates[a])
+  const suffix=Array(rates.length+1).fill(0)
+  for(let j=rates.length-1;j>=0;j--)suffix[j]=suffix[j+1]+rates[order[j]]
+  const plan=[],miss=new Set()
+  let budget=40000
+  function feasible(j,lo,hi){
+    if(lo>suffix[j]+eps||hi< -eps||lo>hi+eps||--budget<0)return false
+    if(j===order.length)return true
+    lo=Math.max(0,lo);hi=Math.min(suffix[j],hi)
+    const key=j+'/'+lo+'/'+hi
+    if(miss.has(key))return false
+    const i=order[j],qty=counts[i],rate=rates[i]
+    // Assign k lanes to destination A. Between min and max kg can travel
+    // on those lanes while the other lanes take all remaining dust to B.
+    const attempt=k=>{
+      const min=Math.max(0,rate-(qty-k)*belt),max=Math.min(rate,k*belt)
+      if(!feasible(j+1,lo-max,hi-min))return false
+      plan[i]=[k,qty-k]
+      return true
+    }
+    if(attempt(qty)||attempt(0))return true
+    const high=Math.min(qty-1,Math.floor((hi+qty*belt-rate+eps)/belt))
+    const low=Math.max(1,Math.ceil((lo-suffix[j+1]-eps)/belt))
+    for(let k=high;k>=low&&budget>0;k--)if(attempt(k))return true
+    miss.add(key);return false
+  }
+  if(up(demand[0])+up(demand[1])<=counts.reduce((s,v)=>s+v,0)&&feasible(0,demand[0],demand[0]))return plan
+  let remaining=demand[0]
+  return rates.map(rate=>{
+    const a=Math.min(rate,Math.max(0,remaining))
+    remaining-=a
+    return [a>eps?up(a):0,rate-a>eps?up(rate-a):0]
+  })
+}
+
+
 // Shared machines are rounded once. Preserve each dust source and its collection
 // method, including manual measurements, when rebuilding for another product.
 export function planProduct(p,product,ideal=false){
@@ -76,14 +120,18 @@ export function planProduct(p,product,ideal=false){
   const q=sizeLine(product,total,'fleet',p.mk,p.bonus)
   const dust=q.nodes[0],targets=q.edges.filter(e=>e.from===dust.id)
   const first=solve(q)
-  const shares=targets.map(e=>first.links.find(t=>edgeKey(t)===edgeKey(e)).rate/total)
+  const demand=targets.map(e=>first.links.find(t=>edgeKey(t)===edgeKey(e)).rate)
+  const inputs=inputLanes(rates,demand,belt)
   q.edges=q.edges.filter(e=>e.from!==dust.id)
   const base=q.nodes.length
   for(const [i,source] of sources.entries()){
     const n={...dust,id:i?base+i:1,qty:source.qty,x:-358*Math.ceil(i/2),y:(i%2)*300,mx:-340*Math.ceil(i/2),my:(i%2)*282}
     if(source.fleet)n.fleet=source.fleet
     if(i)q.nodes.push(n);else q.nodes[0]=n
-    targets.forEach((e,k)=>q.edges.push({...e,from:n.id,lanes:Math.max(1,Math.ceil(shares[k]*rates[i]/belt-1e-8))}))
+    targets.forEach((e,k)=>{
+      const lanes=inputs[i][k]
+      if(lanes)q.edges.push({...e,from:n.id,lanes})
+    })
   }
   if(!valid(q))throw Error('O plano ficou grande demais para uma única linha. Separe as entradas em módulos.')
   return q
@@ -96,7 +144,7 @@ export function rankProducts(p,ideal=false){
     }catch(err){return {k,error:err.message}}
   }).sort((a,b)=>(b.stats?.revenue??-1)-(a.stats?.revenue??-1))
 }
-export function expansion(p,id,part,amount){
+export function expansion(p,id,part,amount,freeze=false){
   if(!Number.isInteger(amount)||amount<=0||amount>9999)throw Error('Use uma quantidade entre 1 e 9.999.')
   const q=clone(p)
   if(part==='belt')q.edges.find(e=>edgeKey(e)===id).lanes+=amount
@@ -107,6 +155,7 @@ export function expansion(p,id,part,amount){
       n.fleet.receivers=collection(n.fleet,BELTS[p.mk-1]).receivers+amount
     }else if(part==='j'||part==='r'){
       if(n.fleet.mode==='sample'||(n.fleet.mode==='unit'&&!n.fleet[part+'Rate']))throw Error('Informe uma taxa por robô em Frota para simular esta expansão.')
+      if(freeze&&!n.fleet.receivers)n.fleet.receivers=collection(n.fleet,BELTS[p.mk-1]).receivers
       n.fleet[part]+=amount
     }else n.qty+=amount
   }

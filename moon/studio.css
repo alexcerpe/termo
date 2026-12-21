@@ -333,3 +333,71 @@ dialog .btn,.actions .btn{min-height:40px}
   #stage .node *,#stage .edge *,#stats b{animation:none!important}
 }
 
+
+#shortName,.lossShort{display:none}
+#stage .cardHead b{overflow:hidden;text-overflow:ellipsis}
+#stage .junction .cardHead>.icon{margin-left:auto}
+#stage.far .hasFleet .cardHead b{font-size:16px}
+#stage.far .kind-panel .cardHead b{font-size:16px}
+#stage.far .node .output b{font-size:17px}
+#stage .counter{gap:0}
+#stage .counter button:not(.icon){flex:1}
+#stage .counter button:not(.icon):hover{background:#ffffff08}
+@media(max-width:610px){
+  header .spacer{display:none}
+  #project{flex:1;min-height:38px}
+  #project .ic{width:14px}
+  #projectName{font-size:12.5px}
+  #summaryStrip{mask-image:none}
+}
+@media(max-width:385px){
+  #shortName,.lossShort{display:inline}
+  #projectName,.lossFull{display:none}
+  #summaryStrip{gap:6px;padding-inline:7px;font-size:10.5px}
+  #summaryStrip b{font-size:10.5px}
+}
+@media(max-width:349px){
+  #summaryStrip{gap:5px;font-size:10px;padding-inline:5px}
+  #summaryStrip b{font-size:10px;letter-spacing:-.25px}
+  #project{padding:2px;gap:1px}
+  #plan,#models,#share{width:33px}
+  .brand{padding-left:5px}
+  #stage .overlay{top:6px}
+  .hideStats #stage .overlay{top:29px}
+}
+@media(min-width:610px) and (max-height:530px) and (orientation:landscape){
+  header,main{padding-left:env(safe-area-inset-left);padding-right:max(8px,env(safe-area-inset-right))}
+  main{padding-right:env(safe-area-inset-right)}
+  #stage #inspector{top:5px;bottom:5px;right:6px;left:auto;width:min(325px,44%);height:auto;max-height:none;padding:0 14px 15px;border-radius:13px}
+  #stage #inspector .sheetHandle{display:none}
+  #inspector .sectionHead{margin:0 0 6px;top:0;padding:6px 0}
+  #stage .overlay,#stage .tools,#stage .mapTools,#stage .bottomRight,#stage #add{transition:opacity .18s}
+  #stage:has(#inspector:not([hidden])) .overlay.right{display:none}
+  #stage:has(#inspector:not([hidden])) #add{display:none}
+  #stage .tools,#stage .bottomRight,#stage .mapTools,#stage #add{bottom:4px}
+  #stage .mapTools{left:190px}
+  #stage .tools{left:12px}
+  #stage .tools .icon,#stage .mapTools .icon{width:33px}
+  #stage .mapTools,#stage .tools{height:40px}
+  #stage .bottomRight{right:10px}
+  #stage .overlay{top:4px}
+  #stage .overlay.left{left:12px}
+  #stage .overlay.right{right:10px}
+  #stage .overlay.right #speed span{display:none}
+}
+@media(min-width:610px) and (max-width:691px) and (max-height:530px) and (orientation:landscape){
+  #stage .mapTools{left:133px}
+  #stage #mobileHelp{display:none}
+}
+
+
+.change{display:grid;align-items:center;grid-template-columns:24% 20% auto;column-gap:5px;font-size:13px;color:#aebdd4}
+.change b{color:#e4eaf3;text-align:right;font-size:12px;font-variant-numeric:tabular-nums}
+.change .trendLine{width:100%;max-height:25px;color:#8eb2ee}
+.change:last-of-type .trendLine{color:var(--green)}
+.change+.change{margin-top:5px}
+@media(max-width:380px){
+  .change{grid-template-columns:23% 16% auto;font-size:12px}
+  .change b{font-size:11.5px}
+}
+

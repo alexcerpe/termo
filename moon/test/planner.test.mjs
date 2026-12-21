@@ -85,3 +85,47 @@ test('expansões fora do limite são bloqueadas antes de aplicar',()=>{
   p.mk=1
   assert.throws(()=>removeBottlenecks(p),/999/)
 })
+
+test('duas entradas de 480 kg/min alimentam destinos separados sem dobrar as esteiras',()=>{
+  const p=duplicate(sizeLine('refined',480),new Set([1]))
+  const q=planProduct(p,'refined')
+  const r=solve(q)
+  near(r.totals.sold,960)
+  near(r.totals.idleDust,0)
+  assert.equal(r.links.filter(e=>e.type==='dust').length,2)
+  assert.equal(r.totals.lanes,7)
+})
+test('roteamento de três fontes usa o mínimo de esteiras nos oito níveis',()=>{
+  for(let mk=1;mk<=8;mk++){
+    const belt=BELTS[mk-1]
+    const p=duplicate(sizeLine('dust',belt),new Set([1]),2)
+    p.mk=mk
+    for(const k of ['glass','refined']){
+      const r=solve(planProduct(p,k))
+      near(r.totals.idleDust,0)
+      near(r.totals.sold,belt*(k==='glass'?2:3))
+      const lanes=r.links.filter(e=>e.type==='dust').reduce((n,e)=>n+e.lanes,0)
+      assert.equal(lanes,k==='glass'?3:4)
+    }
+  }
+})
+test('combinações diferentes de fontes mantêm toda a vazão e respeitam o peso dos itens',()=>{
+  const p=duplicate(sizeLine('dust',150),new Set([1]),4)
+  p.nodes.filter(n=>n.type==='dust').forEach((n,i)=>n.qty=[241,184,72,121,30][i])
+  for(const {k,stats,plan} of rankProducts(p)){
+    near(stats.idleDust,0)
+    near(stats.sold,['glass','panel'].includes(k)?432:648)
+    assert.ok(solve(plan).links.every(e=>e.rate<=e.physical+1e-6))
+  }
+})
+
+test('a prévia de expansão separa o ganho isolado do redimensionamento automático',()=>{
+  const p=sizeFleet('refined',defaultFleet())
+  const fixed=solve(expansion(p,1,'r',4,true))
+  const auto=solve(expansion(p,1,'r',4))
+  assert.equal(fixed.totals.receivers,61)
+  assert.ok(fixed.totals.held>0)
+  assert.ok(auto.totals.receivers>61)
+  near(auto.totals.held,0)
+  near(fixed.totals.raw,auto.totals.raw)
+})

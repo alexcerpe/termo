@@ -17,6 +17,8 @@ const round=new Intl.NumberFormat('pt-BR',{maximumFractionDigits:2})
 const currency=new Intl.NumberFormat('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2})
 const loading=v=>v>0&&v<.0001?'&lt;0,01%':fmt(v*100)+'%'
 const fmt=v=>round.format(v),cash=v=>'R$ '+currency.format(v)
+const mixed=f=>f?.mode==='away'&&f.r>0&&!f.rRate
+const hybrid=()=>project.nodes.some(n=>mixed(n.fleet))
 const mk=n=>'MK '+['I','II','III','IV','V','VI','VII','VIII'][n-1]
 const art=type=>'<img draggable="false" alt="" src="/moon/assets/'+type+'.webp">'
 const button=(i,label,action,cls='icon')=>`<button class="${cls}" title="${label}" aria-label="${label}" data-do="${action}">${icon(i)}${cls.split(' ').includes('icon')?'':label}</button>`
@@ -117,7 +119,7 @@ function diagnose(){
   for(const [id,cause] of problems){
     const n=result.by[id],m=n.fleetData
     const missing=inputTypes(n).filter(k=>!n.ins.some(i=>result.links[i].type===k))
-    if(cause==='receiver')alerts.push([id,'Faltam '+(m.minimum-m.receivers)+' receptores neste cenário. Retenção de '+fmt(m.blocked)+' kg/min.'])
+    if(cause==='receiver')alerts.push([id,(m.minimum-m.receivers===1?'Falta 1 receptor':'Faltam '+(m.minimum-m.receivers)+' receptores')+' neste cenário. Retenção de '+fmt(m.blocked)+' kg/min.'])
     else if(cause==='open')alerts.push([id,'Conecte a saída a uma máquina ou ponto de venda.'])
     else if(cause==='missing')alerts.push([id,missing.length?'Conecte '+missing.map(t=>T[t].name.toLowerCase()).join(' e '):'Sem esteira de entrada.'])
     else if(cause==='machine')alerts.push([id,'Capacidade de produção atingida com material ainda disponível. Simule mais máquinas em Expandir.'])
@@ -138,7 +140,7 @@ function stats(){
   const current=[t.raw,t.sold,t.kw,t.revenue]
   if(!trace.length||trace.at(-1).some((v,i)=>Math.abs(current[i]-v)>EPS))trace=[...trace.slice(-11),current]
   const data=[
-    ['dust',t.away?'Coleta · à distância':t.peak?'Coleta · pico teórico':'Coleta potencial',fmt(t.raw),'kg/min','#ffcb58'],
+    ['dust',hybrid()?'Coleta · pico RONI':t.away?'Coleta · à distância':t.peak?'Coleta · pico teórico':'Coleta potencial',fmt(t.raw),'kg/min','#ffcb58'],
     ['box','Saída para venda',fmt(t.sold),'kg/min','#8aafff'],
     ['power','Potência instalada',fmt(t.kw),'kW','#c99bfc'],
     ['trend',t.peak?'Receita teórica':'Receita',cash(t.revenue),'/min','#56e4ac']
@@ -147,7 +149,7 @@ function stats(){
   $('summaryStrip').innerHTML=[
     ['Entrega',fmt(t.dust)+' kg/min',''],['Retida',fmt(t.held)+' kg/min',t.held>EPS?'warnVal':''],
     ['Poeira ociosa',fmt(t.idleDust)+' kg/min',t.idleDust>EPS?'warnVal':''],
-    ['Perda por transporte',cash(t.lostRevenue)+'/min',t.lostRevenue>EPS?'lossVal':'']
+    ['<span class="lossFull">Perda por transporte</span><span class="lossShort">Perda no trajeto</span>',cash(t.lostRevenue)+'/min',t.lostRevenue>EPS?'lossVal':'']
   ].map(([l,v,cls])=>`<span>${l} <b class="${cls}">${v}</b></span>`).join('')
   const bottlenecks=result.transport.issues.length
   const manual=result.links.filter(e=>e.manual).length
@@ -202,7 +204,7 @@ function station(n){
   const sale=k==='sale',dust=k==='dust',machine=isMachine(k),rig=!!n.fleet
   const low=underfed(n),alert=problems.has(n.id)||n.blocked
   const desc=dust?'Fornecimento':sale?(q>1?'Entradas':'Entrada'):'Máquinas'
-  const head=`<div class="cardHead"><span class="led"></span><b>${rig?'Frota · '+modeName[n.fleet.mode]:t.title}</b><button class="icon more" data-do="inspect" aria-label="Detalhes de ${t.title}">${icon('more')}</button></div>`
+  const head=`<div class="cardHead"><span class="led"></span><b>${rig?'Frota · '+(mixed(n.fleet)?'Pico RONI':modeName[n.fleet.mode]):t.title}</b><button class="icon more" data-do="inspect" aria-label="Detalhes de ${t.title}">${icon('more')}</button></div>`
   const count=`<div class="numbers"><small>${desc}</small>${dust?
     `<button class="source" data-do="inspect">${fmt(q)} ${icon('edit')}</button><small>kg/min</small>`:
     `<div class="counter">${button('minus','Diminuir','dec')}<button data-do="inspect" aria-label="Quantidade">${q}</button>${button('plus','Aumentar','inc')}</div>`}
@@ -214,6 +216,7 @@ function station(n){
 }
 // Round the corners of a rectilinear route without changing its port tangents.
 function elbows(points){
+  points=points.filter(([x,y],i)=>!i||x!==points[i-1][0]||y!==points[i-1][1])
   const v=(p,q)=>Math.hypot(q[0]-p[0],q[1]-p[1])
   let d='M'+points[0]
   for(let i=1;i<points.length-1;i++){
@@ -295,6 +298,9 @@ function render(){
   result=solve(project)
   problems=rootIssues(project,result)
   $('projectName').textContent=project.name
+  $('project').setAttribute('aria-label',project.name)
+  const key=products.find(k=>templates[k]===project.name)
+  $('shortName').textContent=key?T[key].name:project.name
   $('undo').disabled=!backwards.length;$('redo').disabled=!forwards.length
   $('stations').innerHTML=Object.values(result.by).map(station).join('')
   $('empty').hidden=!!project.nodes.length
@@ -303,7 +309,7 @@ function render(){
 function transform(){
   stage.classList.toggle('far',scale<.53)
   stage.classList.toggle('near',scale>=1.24)
-  stage.classList.toggle('smallTouch',scale<.83&&(innerWidth<=800||matchMedia('(pointer: coarse)').matches))
+  stage.classList.toggle('smallTouch',scale<.58||scale<.83&&(innerWidth<=850||matchMedia('(pointer: coarse)').matches))
   $('sky').style.transform=`translate(${Math.sin(tx/620)*12}px,${Math.sin(ty/620)*5}px) scale(1.05)`
   $('stars').style.backgroundPosition=`${tx*.09}px ${ty*.09}px`
   mini.view(tx,ty,scale)
@@ -328,7 +334,7 @@ function frame(){
     top=Math.min(top,ly-16);bottom=Math.max(bottom,ly+16)
   }
   const pad=portrait?12:Math.min(42,w*.026)
-  scale=Math.max(.06,Math.min((w-pad*2)/(right-left),(h-(h<475?99:portrait?(innerWidth<=610?122:144):151))/(bottom-top),1.22))
+  scale=Math.max(.06,Math.min((w-pad*2)/(right-left),(h-(h<475?(portrait?118:101):portrait?(innerWidth<=610?122:144):151))/(bottom-top),1.22))
   tx=(w-(right+left)*scale)/2;ty=(h-(top+bottom)*scale)/2-(portrait?2:3)
   autoFit=true;transform()
 }
@@ -342,11 +348,25 @@ function local(e){
   const r=stage.getBoundingClientRect()
   return {x:e.clientX-r.left,y:e.clientY-r.top}
 }
+function showEdge(id){
+  const point=paths[project.edges.findIndex(e=>edgeKey(e)===id)]
+  if(!point)return
+  const w=stage.clientWidth,h=stage.clientHeight
+  const sheet=innerWidth<=800&&!(innerWidth>=610&&innerHeight<=530&&innerWidth>innerHeight)
+  const visible=sheet?w:w-inspector.offsetWidth-22
+  const x=tx+point.lx*scale,y=ty+point.ly*scale
+  if(!sheet&&scale>=.85&&x>72&&x<visible-72&&y>90&&y<h-100)return
+  scale=Math.max(scale,sheet?1.16:1)
+  tx=visible/2-point.lx*scale
+  ty=(sheet?Math.max(70,h*.23+20):h/2)-point.ly*scale
+  autoFit=false;transform()
+}
 function showNode(n){
   const a=pos(n),w=stage.clientWidth,h=stage.clientHeight
-  const sheet=innerWidth<=800,available=w-(sheet?0:350)
-  if(sheet||scale<.72||a.x*scale+tx<8||(a.x+W)*scale+tx>available-8||a.y*scale+ty<45||(a.y+H)*scale+ty>h-54){
-    scale=sheet?Math.max(.63,Math.min(1.15,(w-32)/W,(h*.46-58)/H)):Math.max(.9,Math.min(1.25,scale,(available-24)/W))
+  const landscape=innerWidth>=610&&innerHeight<=530&&innerWidth>innerHeight
+  const sheet=innerWidth<=800&&!landscape,available=w-(sheet?0:landscape?Math.min(335,w*.45):350)
+  if(sheet||landscape||scale<.72||a.x*scale+tx<8||(a.x+W)*scale+tx>available-8||a.y*scale+ty<45||(a.y+H)*scale+ty>h-54){
+    scale=sheet?Math.max(.63,Math.min(1.15,(w-32)/W,(h*.46-58)/H)):Math.min(landscape?Math.max(.7,(h-98)/H):Math.max(.9,Math.min(1.25,scale)),1.25,(available-24)/W)
     tx=available/2-(a.x+W/2)*scale;ty=(sheet?h*.23+23:h/2)-(a.y+H/2)*scale
     autoFit=false;transform()
   }
@@ -362,8 +382,25 @@ function freeSpace(x,y,mobile=portrait){
   }
   return {x,y}
 }
+// Preserve a corridor for sockets when dropping groups close together.
+function place(x,y,skip){
+  const others=project.nodes.filter(n=>n.id!==skip).map(pos)
+  const clear=(a,b)=>!others.some(v=>Math.abs(a-v.x)<W+44&&Math.abs(b-v.y)<H+36)
+  if(clear(x,y))return {x,y}
+  const choices=[]
+  for(const v of others){
+    if(Math.abs(x-v.x)>W+44||Math.abs(y-v.y)>H+36)continue
+    for(const [a,b] of [[v.x-350,v.y],[v.x+350,v.y],[v.x,v.y-280],[v.x,v.y+280]]){
+      if(clear(a,b)&&Math.abs(a)<50000&&Math.abs(b)<50000)choices.push({x:a,y:b,d:Math.hypot(x-a,y-b)})
+    }
+  }
+  return choices.sort((a,b)=>a.d-b.d)[0]||freeSpace(x,y)
+}
 function link(a,b){
   if(!compatible(a,b))throw Error('Material incompatível com essa entrada.')
+  if(junction(a)&&project.edges.filter(e=>e.from===a.id).length>=(a.type==='split'?3:1))throw Error('Todas as saídas dessa junção estão ocupadas.')
+  if(junction(b)&&project.edges.filter(e=>e.to===b.id).length>=(b.type==='merge'?3:1))throw Error('Todas as entradas dessa junção estão ocupadas.')
+  if(junction(a)&&junction(b)&&reach(project,b.id,'out').has(a.id))throw Error('Esta conexão criaria um ciclo entre junções.')
   if(project.edges.some(e=>e.from===a.id&&e.to===b.id))throw Error('Essa conexão já existe. Edite a esteira para aumentar a capacidade.')
   project.edges.push({from:a.id,to:b.id,lanes:1,cap:null})
 }
@@ -378,12 +415,18 @@ function addNode(type,coords=null,parent=null,rig=null){
     qty=Math.max(1,Math.ceil((demand-(prev.got[type]||0))/(T[type].rate||1)))
     if(type==='dust'&&!demand)qty=300
     x=pos(parent).x+(pos(parent).rev?358:-358);y=pos(parent).y
-  }else if(origin&&compatible(origin,{type})){
+  }else if(origin&&compatible(origin,{type,material:material(origin)})){
     x=pos(origin).x+(pos(origin).rev?-358:358);y=pos(origin).y
   }
   const desktop=freeSpace(Math.round(x),Math.round(y),false),mobile=freeSpace(Math.round(x),Math.round(y),true)
   const next={type,id,qty,...desktop,mx:mobile.x,my:mobile.y,rev:false,mrev:false}
-  if(coords)locate(next,Math.round(coords.x-W/2),Math.round(coords.y-H/2))
+  let moved=false
+  if(coords){
+    const x=clamp(coords.x-W/2),y=clamp(coords.y-H/2)
+    const p=place(x,y)
+    moved=p.x!==x||p.y!==y
+    locate(next,p.x,p.y)
+  }
   if(junction(next))next.material=origin?(wire.port==='out'?material(origin):wire.port==='sale'?'dust':wire.port):'dust'
   const prevWire=wire
   selected=wire=null;hideMenu()
@@ -394,7 +437,7 @@ function addNode(type,coords=null,parent=null,rig=null){
     if(parent&&compatible(next,parent)&&(prevWire===null||prevWire.port==='sale'||prevWire.port===material(next)))link(next,parent)
     else if(origin&&prevWire.port==='out'&&compatible(origin,next))link(origin,next)
     else if(prevWire)notify('Equipamento adicionado sem ligação. Escolha uma entrada compatível.')
-  },!coords)
+  },!coords||moved)
 }
 function remove(id){
   selected=wire=null
@@ -411,7 +454,7 @@ function changeQty(n,q){
 function highlight(){
   stage.classList.toggle('wiring',!!wire)
   $('linkHint').hidden=!wire
-  if(wire)$('linkHint').textContent=(wire.port==='out'?'Escolha a entrada':'Escolha a saída')+'  ·  Cancelar ×'
+  if(wire)$('linkHint').textContent=(wire.port==='out'?'Toque no destino':'Toque na origem')+'  ·  Cancelar ×'
   for(const n of project.nodes){
     const el=card(n.id)
     el.classList.toggle('origin',wire?.id===n.id)
@@ -451,6 +494,7 @@ function select(id){
   all('.node').forEach(c=>c.classList.toggle('selected',+c.dataset.node===id))
   drawLinks();showInspector()
   if(node(id))showNode(node(id))
+  else if(typeof id==='string')showEdge(id)
   focusChain(project,selected,picked)
 }
 const field=(id,label,value,max,step=1,min=1)=>`<label>${label}<input required type="number" id="${id}" inputmode="${step===1?'numeric':'decimal'}" value="${esc(value)}" min="${min}" max="${max}" step="${step}"></label>`
@@ -482,7 +526,7 @@ function showInspector(){
     if(!n){selected=null;inspector.hidden=true;return}
     if(junction(n)){
       html=head(label(n)+' · #'+n.id,icon(n.type))+
-        line('Vazão',fmt(n.output)+' kg/min')+line('Ligações',n.ins.length+' entradas · '+n.outs.length+' saídas')+
+        line('Vazão',fmt(n.output)+' kg/min')+line('Ligações',n.ins.length+(n.ins.length===1?' entrada':' entradas')+' · '+n.outs.length+(n.outs.length===1?' saída':' saídas'))+
         line('Unidades em paralelo',n.qty)+
         '<label>Material<select id="junctionType" '+(n.ins.length||n.outs.length?'disabled':'')+'>'+products.map(k=>'<option value="'+k+'" '+(n.material===k?'selected':'')+'>'+T[k].name+'</option>').join('')+'</select></label>'+
         note((n.type==='split'?'Uma entrada e até três saídas.':'Até três entradas e uma saída.')+' Cada junção usa um único material. Desconecte os trechos para mudar de material.')+
@@ -495,7 +539,7 @@ function showInspector(){
       '<form class="qtyForm">'+field('qty',units,n.qty,dust?1000000:9999)+'<button class="btn primary">Aplicar</button></form>'
     if(dust){
       const m=n.fleetData
-      if(m)html=head('Frota e receptores',art('catcher'))+line('J.O.O.N.A.S. / R.O.N.I.',n.fleet.j+' / '+n.fleet.r)+line(modeName[n.fleet.mode],fmt(m.raw)+' kg/min')+line('Receptores · '+(n.fleet.receivers?'manual':'auto'),m.receivers+' / '+m.minimum)+line('Capacidade por saída',fmt(m.per)+' kg/min')+line('Armazenamento',fmt(m.buffer)+' kg')+line('Disponível',fmt(m.available)+' kg/min')+
+      if(m)html=head('Frota e receptores',art('catcher'))+line('J.O.O.N.A.S. / R.O.N.I.',n.fleet.j+' / '+n.fleet.r)+line(mixed(n.fleet)?'À distância + pico RONI':modeName[n.fleet.mode],fmt(m.raw)+' kg/min')+line('Receptores · '+(n.fleet.receivers?'manual':'auto'),m.receivers+' / '+m.minimum)+line('Capacidade por saída',fmt(m.per)+' kg/min')+line('Armazenamento',fmt(m.buffer)+' kg')+line('Disponível',fmt(m.available)+' kg/min')+
         (m.blocked>EPS?'<div class="dangerNote">Retidos nos robôs · '+fmt(m.blocked)+' kg/min</div>':'')+
         (n.fleet.mode==='peak'?note('Pico geométrico com densidade máxima. Use uma medição para refletir seu terreno.'):'')
       html+=button('settings',m?'Editar frota e coleta':'Calcular pelos robôs','fleet','btn primary wide')
@@ -581,7 +625,7 @@ inspector.onclick=e=>{
   if(action==='manual')edit(()=>{n.qty=Math.max(1,Math.round(result.by[n.id].capacity));delete n.fleet})
   if(action==='sizing'&&n?.fleet)fleetDialog(n,true)
   else if(action==='sizing')sizeDialog(n.type==='dust'?'refined':n.type,n.type==='dust'?'dust':'machines',n.qty)
-  if(action==='remove'){const id=selected;select(null);remove(id)}
+  if(action==='remove'){const id=selected;select(null);remove(id);if(autoFit)frame()}
   if(action==='flip')edit(()=>portrait?n.mrev=!n.mrev:n.rev=!n.rev)
   if(action.startsWith('feed:'))addNode(action.split(':')[1],null,n)
   if(action.startsWith('edge:'))select(action.slice(5))
@@ -592,6 +636,7 @@ inspector.onclick=e=>{
       project.nodes.push({...structuredClone(n),id,...a,mx:b.x,my:b.y})
       selected=id
     },true)
+    if(node(id))showNode(node(id))
   }
 }
 
@@ -696,7 +741,7 @@ function fleetDialog(source,build=false){
         line('Saída por receptor',fmt(m.per)+' kg/min')+
         line(mode==='peak'?'Receptores para o pico':'Receptores necessários',fmt(m.minimum))+
         line('Para a fábrica',fmt(m.available)+' kg/min')+'</div>'+
-        (m.blocked>EPS?note('Faltam '+(m.minimum-m.receivers)+' receptores para escoar mais '+fmt(m.blocked)+' kg/min.'):'')
+        (m.blocked>EPS?note((m.minimum-m.receivers===1?'Falta 1 receptor':'Faltam '+(m.minimum-m.receivers)+' receptores')+' para escoar mais '+fmt(m.blocked)+' kg/min.'):'')
       plan=null
       if(build){
         plan=sizeFleet($('fleetProduct').value,data,tier,project.bonus)
@@ -815,7 +860,7 @@ function inventory(){
   }
   for(const n of Object.values(result.by)){
     if(n.fleet){
-      for(const k of ['j','r'])row(ROBOTS[k].art,ROBOTS[k].name,n.fleet[k],modeName[n.fleet.mode],'fleet:'+n.id)
+      for(const k of ['j','r'])row(ROBOTS[k].art,ROBOTS[k].name,n.fleet[k],mixed(n.fleet)&&k==='r'?'Pico teórico':modeName[n.fleet.mode],'fleet:'+n.id)
       row('catcher','Receptor',n.fleetData.receivers,fmt(n.fleetData.per)+' kg/min por saída · '+mk(project.mk),'fleet:'+n.id)
     }else if(junction(n))row(n.type,label(n),n.qty,T[n.material].name+' · '+fmt(n.output)+' kg/min','show:'+n.id)
     else row(n.type,T[n.type].title,n.type==='dust'?1:n.qty,n.type==='sale'?fmt(n.items)+' itens/min · '+mk(n.finalMk):fmt(n.output)+' kg/min · '+T[n.type].name,'show:'+n.id)
@@ -872,18 +917,28 @@ function models(){
      return `<button data-do="model:${key}">${key==='empty'?icon('plus'):art(key)}<span><b>${name}</b><small>${key==='empty'?'Começar do zero':fmt(t.dust)+' kg/min de poeira · '+fmt(t.sold)+' kg/min vendidos'}</small></span>${icon('right')}</button>`
    }).join('')+'</div>')
 }
+function historyPanel(){
+  if(trace.length<2)return ''
+  const metrics=['Coleta','Venda','Potência','Receita'],units=[' kg/min',' kg/min',' kW','/min']
+  const rows=metrics.map((name,i)=>{
+    const change=trace.at(-1)[i]-trace.at(-2)[i]
+    const suffix=Math.abs(change)<EPS?'Sem alteração':(change>0?'+':'−')+(i===3?cash:fmt)(Math.abs(change))+units[i]
+    return `<div class="change"><span>${name}</span>${spark(i)||'<span></span>'}<b>${suffix}</b></div>`
+  })
+  return '<h3>Última alteração</h3>'+rows.join('')+note('Os gráficos mostram os últimos '+trace.length+' resultados deste projeto na sessão.')
+}
 function balance(){
   const t=result.totals,alerts=diagnose()
   const loss=Math.max(0,t.dust-t.sold-t.spare)
   const manual=result.links.filter(e=>e.cap!=null)
   modal('Balanço da fábrica',transportSummary()+
     (manual.length?'<h3>Limites manuais</h3>'+manual.map(e=>button('lock',T[e.type].name+' · '+fmt(e.cap)+' kg/min'+(e.manual?' · ativo':''),'road:'+edgeKey(e),'btn wide')).join(''):'')+
-    (t.robots?line('Robôs / receptores',t.robots+' / '+t.receivers)+line(t.peak?'Coleta com pico teórico':'Coleta total',fmt(t.raw)+' kg/min')+line('Retida antes da entrada',fmt(t.held)+' kg/min'):'')+
+    (t.robots?line('Robôs / receptores',t.robots+' / '+t.receivers)+line(hybrid()?'À distância + pico RONI':t.away?'Coleta à distância':t.peak?'Coleta no pico teórico':'Coleta total',fmt(t.raw)+' kg/min')+line('Retida antes da entrada',fmt(t.held)+' kg/min'):'')+
     line('Entregue pelos receptores e entradas',fmt(t.dust)+' kg/min')+line('Poeira usada',fmt(t.processed)+' kg/min')+line('Perda na fornalha',fmt(loss)+' kg/min')+
     line('Material sem destino',fmt(t.spare)+' kg/min')+line('Material vendido',fmt(t.sold)+' kg/min')+
     line('Máquinas de produção',t.machines)+line('Potência instalada',fmt(t.kw)+' kW')+
     line('Receita por minuto',cash(t.revenue))+line('Receita por hora',cash(t.revenue*60))+line('Perda por transporte / min',cash(t.lostRevenue))+
-    note('A perda por transporte é a diferença de receita ao liberar apenas as esteiras e entradas da base. Receptores e limites manuais permanecem iguais.')+
+    historyPanel()+note('A perda por transporte é a diferença de receita ao liberar apenas as esteiras e entradas da base. Receptores e limites manuais permanecem iguais.')+
     '<h3>Diagnóstico</h3>'+(alerts.length?alerts.map(([id,msg])=>`<button class="alertRow" data-do="show:${id}">${icon('alert')}<span><b>${label(node(id))}</b>${msg}</span>${icon('right')}</button>`).join(''):note(result.transport.issues.length?'Veja os limites de transporte acima.':manual.some(e=>e.manual)?'O limite manual controla a vazão. Toque nele acima para ajustar.':project.nodes.length?'Toda a coleta disponível chega à venda ou é consumida nas receitas. Capacidade livre por arredondamento é normal.':'Adicione equipamentos para começar.'))+
     note('Valores em regime contínuo, com energia integral. A receita é bruta, sem custos de construção ou eletricidade.')+
     button('grid','Lista de montagem','inventory','btn wide')+button('settings','Configurar simulação','settings','btn wide'))
@@ -1136,7 +1191,7 @@ function movePointer(e){
     }
     drawLinks()
   }
-  if(drag.kind==='wire'){
+  if(drag.kind==='wire'&&wire){
     const p=local(e)
     const cursor=world(p.x,p.y)
     let target=null,closest=36/scale
@@ -1166,7 +1221,12 @@ function endPointer(e){
     }
   }
   if(d.kind==='node'){
-    if(d.moved){remember(d.before);render()}
+    if(d.moved){
+      const current=node(d.id),a=pos(current),p=place(a.x,a.y,d.id)
+      const changed=p.x!==a.x||p.y!==a.y
+      locate(current,p.x,p.y);remember(d.before);render()
+      if(changed)frame()
+    }
     else select(d.id)
   }
   if(d.kind==='wire'&&d.moved){
@@ -1219,7 +1279,7 @@ document.addEventListener('keydown',e=>{
   if(ctrl&&(key==='z'||key==='y')){
     e.preventDefault()
     if(key==='y'||e.shiftKey)travel(forwards,backwards);else travel(backwards,forwards)
-  }else if(!ctrl&&key==='f')frame()
+  }else if(!ctrl&&key==='f'){select(null);frame()}
   else if((key==='delete'||key==='backspace')&&selected!==null){e.preventDefault();remove(selected)}
   else if(key==='enter'&&e.target.matches('.node'))select(+e.target.dataset.node)
   else if(key==='enter'&&e.target.matches('.edge'))select(e.target.dataset.edge)
@@ -1243,14 +1303,15 @@ $('fit').onclick=()=>{select(null);frame()}
 $('zoom').onclick=()=>zoomTo(1)
 $('undo').onclick=()=>travel(backwards,forwards)
 $('redo').onclick=()=>travel(forwards,backwards)
-$('add').onclick=()=>{select(null);document.body.classList.toggle('menu')}
-$('collapse').onclick=()=>{hideMenu();if(innerWidth>800)document.body.classList.add('narrow')}
+$('add').onclick=()=>{if(!wire)select(null);document.body.classList.toggle('menu')}
+$('collapse').onclick=()=>{hideMenu();if(innerWidth>800&&innerHeight>530&&!document.body.classList.contains('focus'))document.body.classList.add('narrow')}
 $('expand').onclick=()=>document.body.classList.remove('narrow')
 $('linkHint').onclick=cancelWire
 function focusMode(){
   const on=document.body.classList.toggle('focus')
   $('full').setAttribute('aria-pressed',on)
   $('full').title=on?'Sair da construção':'Tela cheia de construção'
+  hideMenu()
   if(!on&&document.fullscreenElement)document.exitFullscreen?.().catch(()=>{})
   else if(on&&document.documentElement.requestFullscreen)document.documentElement.requestFullscreen().catch(()=>{})
   requestAnimationFrame(frame)
@@ -1316,7 +1377,7 @@ try{
 function resize(){
   const vertical=stage.clientWidth<stage.clientHeight*.98;stage.classList.toggle('portrait',vertical)
   if(vertical!==portrait){portrait=vertical;render();frame()}
-  else{drawLinks();if(autoFit)frame()}
+  else{drawLinks();if(autoFit)frame();else if(node(selected))showNode(node(selected));else if(typeof selected==='string')showEdge(selected);else transform()}
 }
 menu();render();resize();incoming()
 window.addEventListener('hashchange',incoming)
