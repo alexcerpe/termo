@@ -1,7 +1,10 @@
 /* Indicators and planning */
 #plan{color:var(--yellow);border-color:#635036;background:linear-gradient(130deg,#352d21,#251f1b)}
 #plan:hover{background:#423625}
-#workspace{position:relative}
+#workspace{position:relative;overflow-anchor:none}
+/* Panning belongs to the transformed camera. The browser must not scroll
+   the stage itself when the header changes height or a field gains focus. */
+#stage{overflow:clip;min-height:0;overflow-anchor:none}
 #stats{flex:none;border:0;height:83px;padding:12px 0 5px}
 #stats button{gap:11px;padding:0 clamp(10px,1.65vw,34px)}
 #stats button:last-child{padding-right:27px}
@@ -100,7 +103,8 @@ dialog .btn,.actions .btn{min-height:40px}
 @keyframes warning{50%{opacity:.52}}
 @keyframes valueChange{from{opacity:.45;transform:translateY(2px)}to{opacity:1;transform:none}}
 #stats b{animation:valueChange .24s ease-out}
-.far .edge .cargo,.far .edge .lanes,.far .edge .unit,.far .machine .numbers small:first-child,.far .beacon,.far .edge .manual{display:none}
+.far .edge .cargo,.far .edge .lanes,.far .edge .unit,.far .machine .numbers small:first-child,.far .beacon{display:none}
+.far .edge .manual{font-size:14px}
 .far .node .cardHead b{font-size:19px}
 .far .node .output span{display:none}
 .far .node .output{justify-content:center}
@@ -363,7 +367,7 @@ dialog .btn,.actions .btn{min-height:40px}
   #plan,#models,#share{width:33px}
   .brand{padding-left:5px}
   #stage .overlay{top:6px}
-  .hideStats #stage .overlay{top:29px}
+  .hideStats #stage .overlay{top:31px}
 }
 @media(min-width:610px) and (max-height:530px) and (orientation:landscape){
   header,main{padding-left:env(safe-area-inset-left);padding-right:max(8px,env(safe-area-inset-right))}
