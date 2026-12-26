@@ -1,4 +1,4 @@
-import {TYPES as T,label,solve,edgeKey} from './engine.mjs'
+import {TYPES as T,label,solve,edgeKey,junction} from './engine.mjs'
 import {products,rankProducts,expansion,planProduct,removeBottlenecks} from './planner.mjs'
 
 export function openLab({p,r,modal,fmt,cash,art,icon,line,note,apply,update},tab='best',choice=null){
@@ -77,7 +77,7 @@ export function openLab({p,r,modal,fmt,cash,art,icon,line,note,apply,update},tab
           line('Potência instalada',fmt(t.kw)+' kW')+
           '<h3>Montagem proposta</h3>'+
           (t.robots?line('Receptores',current.receivers+' → '+t.receivers):'')+
-          next.nodes.filter(n=>n.type!=='dust').map(n=>line(n.type==='sale'?'Entradas da base':label(n)+' · '+T[n.type].name,fmt(n.qty))).join('')+
+          next.nodes.filter(n=>n.type!=='dust').map(n=>line(n.type==='sale'?'Entradas da base':label(n)+' · '+(junction(n)?T[n.material].name:T[n.type].name),fmt(n.qty))).join('')+
           line('Esteiras entre grupos',fmt(t.lanes))+note('Nova linha direta para a coleta disponível, com as máquinas arredondadas para cima. Mantém as fontes, o bônus e o nível padrão. Junções e limites personalizados ficam no mapa anterior.')+
           applyBtn('Criar projeto otimizado')+note('O projeto atual fica em Meus projetos.')
       }catch(err){next=null;out.textContent=err.message}
