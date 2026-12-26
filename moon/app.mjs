@@ -1,6 +1,6 @@
 import {junction,material,inputTypes,label} from './engine.mjs'
 import {AWAY_J} from './fleet.mjs'
-import {changeTier,removeBottlenecks,products,rootIssues,insertJunction,duplicate,reach,percent} from './planner.mjs'
+import {changeTier,removeBottlenecks,products,rootIssues,insertJunction,duplicate,reach,percent,bestUpgrades} from './planner.mjs'
 import {focusChain,parcel,junctionArt,createMini} from './map-ui.mjs'
 import {storage,copies,forget,archiveCopy,encodeProject,decodeProject} from './projects.mjs'
 import {openLab} from './lab.mjs'
@@ -197,7 +197,7 @@ function station(n){
     const name=label(n),k=n.material,t=T[k],a=pos(n)
     return `<article class="node junction ${problems.has(n.id)?'problem':''} ${selected===n.id?'selected':''}" id="n${n.id}" data-node="${n.id}" tabindex="0" aria-label="${name} de ${t.name}" style="left:${a.x}px;top:${a.y}px;--c:${t.color}">
     <div class="cardHead"><span class="led"></span><b>${name} · ×${n.qty}</b>${button('more','Detalhes de '+name,'inspect')}</div>
-    <div class="machine">${junctionArt(n.type)}<div class="numbers"><b>${n.ins.length} → ${n.outs.length}</b><small>${n.even?'Partes iguais':'Fluxo livre'}</small></div></div>
+    <div class="machine">${junctionArt(n.type)}<div class="numbers"><b>${n.ins.length} → ${n.outs.length}</b><small>${n.type==='split'?'Divide igualmente':'Alterna as entradas'}</small></div></div>
     <div class="output"><span>${t.name}</span><b>${fmt(n.output)} <em>kg/min</em></b></div>${port(n,false,k)}${port(n,true,k)}</article>`
   }
   const {type:k,qty:q,id}=n,t=T[k],a=pos(n)
@@ -427,7 +427,7 @@ function addNode(type,coords=null,parent=null,rig=null){
     moved=p.x!==x||p.y!==y
     locate(next,p.x,p.y)
   }
-  if(junction(next))next.material=origin?(wire.port==='out'?material(origin):wire.port==='sale'?'dust':wire.port):'dust'
+  if(junction(next)){next.even=true;next.material=origin?(wire.port==='out'?material(origin):wire.port==='sale'?'dust':wire.port):'dust'}
   const prevWire=wire
   selected=wire=null;hideMenu()
   edit(()=>{
@@ -480,6 +480,24 @@ function finishWire(n,port){
   wire=selected=null;edit(()=>link(...endpoints))
 }
 function cancelWire(){wire=null;drawLinks();highlight()}
+// Soltar uma ligação sobre outra esteira cria a junção no meio dela, como
+// colocar o divisor/unificador sobre a esteira existente no jogo.
+function connectToEdge(key){
+  if(!wire)return
+  const edge=project.edges.find(e=>edgeKey(e)===key)
+  if(!edge){cancelWire();return}
+  const edgeMaterial=material(node(edge.from)),origin=node(wire.id)
+  const outgoing=wire.port==='out'
+  if(outgoing&&material(origin)!==edgeMaterial){notify('Material incompatível com essa esteira.');cancelWire();return}
+  if(!outgoing&&wire.port!=='sale'&&wire.port!==edgeMaterial){notify('Essa esteira carrega '+T[edgeMaterial].name.toLowerCase()+', não o material dessa entrada.');cancelWire();return}
+  try{
+    const q=insertJunction(project,key,outgoing?'merge':'split')
+    const junctionId=q.nodes.at(-1).id
+    wire=selected=null
+    edit(()=>{project=q;link(outgoing?origin:node(junctionId),outgoing?node(junctionId):origin)})
+    select(junctionId)
+  }catch(err){notify(err.message);cancelWire()}
+}
 let preInspect
 function select(id){
   if(picked&&typeof id==='number'){togglePick(id);return}
@@ -514,10 +532,9 @@ function showInspector(){
       line('Capacidade física',fmt(cap)+' kg/min')+
       line('Ocupação',loading(e.fill))+
       '<div class="bar usage"><div style="width:'+Math.min(e.fill*100,100)+'%"></div></div>'+
-      (e.blocked?'<div class="dangerNote">Este trecho limita a linha. Para '+fmt(e.request)+' kg/min, use '+e.minimum+'× '+mk(e.tier)+(e.bestTier?' ou '+e.lanes+'× '+mk(e.bestTier):'')+'.</div>':note(e.cap!=null&&e.cap<cap-EPS&&e.rate>=e.cap-EPS?'O limite manual está ativo.':e.fill>=1-EPS?'Esteira cheia, sem perda adicional neste cenário.':'Folga de '+fmt(cap-e.rate)+' kg/min nesta ligação.'))+
+      (e.blocked?'<div class="dangerNote">Este trecho limita a linha. Para '+fmt(e.request)+' kg/min, use '+e.minimum+'× '+mk(e.tier)+(e.bestTier?' ou '+e.lanes+'× '+mk(e.bestTier):'')+'.</div>':note(e.cap!=null&&e.cap<cap-EPS&&e.rate>=e.cap-EPS?'Limite manual de projeto antigo ativo — não existe no jogo. Aplicar os limites abaixo remove esse limite.':e.fill>=1-EPS?'Esteira cheia, sem perda adicional neste cenário.':'Folga de '+fmt(cap-e.rate)+' kg/min nesta ligação.'))+
       '<form id="limits"><label>Esteira deste trecho<select id="edgeTier">'+options(e.mk,'Padrão · '+mk(project.mk))+'</select></label>'+field('lanes','Esteiras paralelas',e.lanes,999)+
       '<div id="edgePreview"></div>'+
-      `<label>Limite manual em kg/min<input id="limit" type="number" inputmode="decimal" step="any" min="0.001" max="1000000" placeholder="Automático" value="${e.cap??''}"></label>`+
       '<button class="btn primary wide">Aplicar limites</button></form>'+
       '<h3>Inserir neste trecho</h3><div class="actions inline">'+button('split','Divisor','addSplit','btn')+button('merge','Unificador','addMerge','btn')+'</div>'+
       button('trash','Desconectar esteira','remove','btn danger wide')
@@ -530,8 +547,7 @@ function showInspector(){
         line('Unidades em paralelo',n.qty)+
         '<label>Material<select id="junctionType" '+(n.ins.length||n.outs.length?'disabled':'')+'>'+products.map(k=>'<option value="'+k+'" '+(n.material===k?'selected':'')+'>'+T[k].name+'</option>').join('')+'</select></label>'+
         note((n.type==='split'?'Uma entrada e até três saídas.':'Até três entradas e uma saída.')+' Cada junção usa um único material. Desconecte os trechos para mudar de material.')+
-        '<label class="toggle"><input type="checkbox" id="even" '+(n.even?'checked':'')+'>Manter partes iguais entre os ramais</label>'+
-        note('Em fluxo livre, a distribuição prioriza a receita. Com partes iguais, o ramal mais lento limita os demais.')
+        note(n.type==='split'?'Alterna as cápsulas entre as saídas conectadas: com duas saídas, metade para cada uma; com três, um terço para cada uma. O ramal mais lento limita os demais.':'Alterna entre as entradas: ramais saturados dividem a saída igualmente, e um ramal que seca entrega sua parte aos demais.')
     }else{
     const k=n.type,t=T[k],sale=k==='sale',dust=k==='dust'
     const units=dust?'Poeira disponível (kg/min)':sale?'Entradas da base':'Máquinas em paralelo'
@@ -562,8 +578,8 @@ function showInspector(){
       }
       html+='<h3>Produção por minuto</h3>'+line(t.name,fmt(n.output)+' / '+fmt(n.capacity)+' kg')+line('Capacidade por máquina',fmt(t.rate)+' kg/min')
     }else if(sale){
-      html+='<label>Esteira por entrada<select id="saleTier">'+options(n.intakeMk,'Automática · '+mk(n.finalMk))+'</select></label>'+
-        (n.blocked?'<div class="dangerNote">Para o fluxo livre, use '+n.minimum+' entradas '+mk(n.finalMk)+'.</div>':'')+
+      html+=note('Cada esteira que chega ocupa uma porta da estação e vende no ritmo do nível dela. Há '+n.portsUsed+' esteira(s) ligada(s) para '+n.qty+' porta(s).')+
+        (n.blocked?'<div class="dangerNote">Faltam portas: são necessárias '+n.minimum+' para as esteiras ligadas e o fluxo desejado.</div>':'')+
         line('Itens/min',fmt(n.items)+' / '+fmt(n.capacity))+line('Bônus de venda','+'+project.bonus+'%')+line('Receita por minuto',cash(n.revenue))+'<h3>Materiais vendidos por minuto</h3>'
       for(const [kind,v] of Object.entries(n.got))html+=line(T[kind].name+' · '+fmt(v)+' kg',cash(v*result.multiplier*T[kind].price))
       if(!n.ins.length)html+=note('Ligue a saída de um equipamento a esta entrada para vender.')
@@ -585,7 +601,6 @@ function showInspector(){
   inspector.dataset.sheet=showSheet
   if($('junctionType')){
     $('junctionType').onchange=()=>edit(()=>node(selected).material=$('junctionType').value)
-    $('even').onchange=()=>edit(()=>node(selected).even=$('even').checked)
   }
   const form=inspector.querySelector('form')
   if(!form)return
@@ -597,14 +612,11 @@ function showInspector(){
     }
     form.oninput=overview;overview()
   }
-  if($('saleTier'))$('saleTier').onchange=()=>{
-    edit(()=>{node(selected).intakeMk=+$('saleTier').value||null})
-  }
   form.onsubmit=event=>{
     event.preventDefault()
     if(form.id==='limits'){
       const e=project.edges.find(e=>edgeKey(e)===selected)
-      edit(()=>{e.mk=+$('edgeTier').value||null;e.lanes=+$('lanes').value;e.cap=$('limit').value?+$('limit').value:null})
+      edit(()=>{e.mk=+$('edgeTier').value||null;e.lanes=+$('lanes').value;e.cap=null})
     }else changeQty(node(selected),+$('qty').value)
   }
 }
@@ -785,7 +797,7 @@ function speedDialog(){
       return `<button class="road ${e.blocked?'limited':''}" data-do="road:${edgeKey(e)}">
         ${art('belt')}<span><b>${name(node(e.from))} → ${name(node(e.to))}</b>
         <small>${e.lanes}× ${mk(e.tier)} · ${fmt(e.items)} / ${fmt(e.speed*e.lanes)} itens/min</small>
-        ${e.blocked?'<em>Para o fluxo livre · '+e.minimum+' esteiras</em>':''}</span>${icon('right')}</button>`
+        ${e.blocked?'<em>Para destravar · '+e.minimum+' esteiras</em>':''}</span>${icon('right')}</button>`
     }).join(''):note('Conecte dois equipamentos para verificar a vazão.'))+
     (issues.length?button('layout','Ver gargalos e ajustar','balance','btn wide'):'')+
     note('Cada entrada recebe uma esteira final. O limite é por item. Um bloco de 2 kg ocupa o mesmo espaço que uma cápsula de 1 kg.'))
@@ -806,7 +818,7 @@ function speedDialog(){
 }
 function dataDialog(){
   const source=(url,label)=>`<a target="_blank" rel="noopener noreferrer" href="${url}">${label} ↗</a>`
-  modal('Valores do jogo',note('Referência 1.1.1 · conferência em 20/12/2026. Potência em plena carga, sem custo de energia. Valores de venda abaixo sem bônus.')+
+  modal('Valores do jogo',note('Referência 1.1.2 · conferência em 26/12/2026. Potência em plena carga, sem custo de energia. Valores de venda abaixo sem bônus.')+
     '<h3>Receitas de produção</h3>'+kinds.filter(isMachine).map(k=>{
       const t=T[k]
       const input=Object.entries(t.inputs).map(([type,qty])=>qty+' kg de '+T[type].name.toLowerCase()).join(' + ')
@@ -821,7 +833,7 @@ function dataDialog(){
     line('Receptor',RECEIVER.bin+' kg · 1 kg / '+fmt(RECEIVER.interval)+' s')+
     note('A largura multiplicada pela velocidade fornece a área nominal. O pico calcula essa área por minuto × '+fmt(MAX_DENSITY)+' kg/m², sem perdas. Nenhuma taxa fixa em kg/min foi confirmada para os dois robôs. Para a produção real, use uma medição do seu save.')+
     note('A saída do receptor usa o intervalo publicado pela Wikily, limitada por uma esteira padrão por receptor. Os cálculos usam médias contínuas com divisão ideal entre as máquinas. Não simulam posição, curvas, atrasos, estoque intermediário ou bloqueios causados pela distribuição física.')+
-    note('Segundo plano com o jogo em execução · o J.O.O.N.A.S. varre 4,41 m²/s longe do jogador segundo a Wikily. Com o R.O.N.I. sem medição, usamos o pico nominal dele. Junções representam fluxo agregado do mesmo material. Partes iguais são uma opção de simulação.')+
+    note('Segundo plano com o jogo em execução · o J.O.O.N.A.S. varre 4,41 m²/s longe do jogador segundo a Wikily. Com o R.O.N.I. sem medição, usamos o pico nominal dele. Junções representam fluxo agregado do mesmo material. Divisores alternam as cápsulas igualmente entre as saídas e unificadores alternam as entradas, como no jogo; ramificar ou juntar sem junção explícita segue a mesma regra, com a divisão proporcional às esteiras paralelas de cada ramal.')+
     '<h3>Referências</h3><div class="sources refs">'+[
       ['https://steamcommunity.com/app/5335510/allnews/','Atualizações da Steam'],
       ['https://wikily.gg/moon-sweepers/materials','Pesos e receitas'],
@@ -832,9 +844,17 @@ function dataDialog(){
       ['https://wikily.gg/moon-sweepers/machines/capsule-catcher','Receptores']
     ].map(a=>source(...a)).join('')+'</div>')
 }
+function upgradeLabel(u){
+  if(u.kind==='lane')return '+1 esteira paralela em '+T[u.type].name.toLowerCase()+' ('+label(node(u.from))+' → '+label(node(u.to))+')'
+  if(u.kind==='tier')return 'Subir o trecho de '+T[u.type].name.toLowerCase()+' para '+mk(u.tier)
+  if(u.kind==='entry')return '+1 porta na estação'
+  if(u.kind==='receiver')return '+1 receptor'
+  return 'Subir todas as esteiras para '+mk(u.tier)
+}
 function transportSummary(){
   const {issues,freeRevenue,freeSold}=result.transport
   if(!issues.length)return ''
+  const upgrades=bestUpgrades(project,result).slice(0,3)
   return '<h3>Gargalos de transporte</h3>'+issues.map(issue=>{
     if(typeof issue==='number'){
       const n=result.by[issue]
@@ -842,7 +862,8 @@ function transportSummary(){
     }
     const e=result.links.find(l=>edgeKey(l)===issue)
     return `<button class="alertRow" data-do="road:${issue}">${icon('alert')}<span><b>${T[e.type].name} · ${e.lanes}× ${mk(e.tier)}</b>${fmt(e.physical)} kg/min de capacidade para ${fmt(e.request)} kg/min. Use ${e.minimum} esteiras${e.bestTier?' ou '+mk(e.bestTier):''}.</span>${icon('right')}</button>`
-  }).join('')+note('Com esses trechos e entradas ampliados, a simulação permite '+fmt(freeSold)+' kg/min vendidos e '+cash(freeRevenue)+'/min. Limites manuais são mantidos.')+
+  }).join('')+note('Ampliando um upgrade físico por vez, a simulação permite '+fmt(freeSold)+' kg/min vendidos e '+cash(freeRevenue)+'/min. ')+
+    (upgrades.length?'<h3>Melhor próximo upgrade</h3>'+upgrades.map(u=>line(upgradeLabel(u),'+'+cash(u.gain)+'/min')).join('')+note('Ganho bruto de receita de cada mudança isolada, sem custo de construção.'):'' )+
     button('belt','Ajustar esteiras e entradas','relieve','btn primary wide')
 }
 function fixTransport(){
@@ -851,6 +872,25 @@ function fixTransport(){
     dialog.close()
     edit(()=>project=q)
   }catch(err){modal('Divida a montagem',note(err.message))}
+}
+
+// Preços Standard (2x a base) da 1.1.2; comprimento de esteira fica fora.
+const PRICES={sand:1000,stone:2000,gravel:5000,refined:5000,glass:8000,panel:12000,j:40000,r:120000,receiver:6000}
+function buildCost(){
+  let total=0
+  for(const n of Object.values(result.by)){
+    if(n.fleet)total+=n.fleet.j*PRICES.j+n.fleet.r*PRICES.r+n.fleetData.receivers*PRICES.receiver
+    else if(junction(n))total+=n.qty*(Math.max(n.ins.length,n.outs.length)>2?40:20)
+    else if(PRICES[n.type])total+=n.qty*PRICES[n.type]
+  }
+  return total
+}
+function energyLines(){
+  const kw=result.totals.kw
+  if(!kw)return ''
+  const panels=Math.ceil(kw*2.2/16),batteries=Math.max(1,Math.ceil(kw/40))
+  return line('Energia dia e noite','≈ '+panels+' Solar Tracker + '+batteries+' bateria(s)')+
+    note('Estimativa: geração de 2,2× o consumo para carregar de dia e rodar à noite, bateria de 20 kWh por ~40 kW. Sem energia suficiente as máquinas desaceleram.')
 }
 function inventory(){
   const t=result.totals,rows=[]
@@ -867,7 +907,7 @@ function inventory(){
   }
   modal('Lista de montagem',line('Robôs e receptores',fmt(t.robots)+' + '+fmt(t.receivers))+
     line('Máquinas de produção',fmt(t.machines))+line('Esteiras entre grupos',fmt(t.lanes))+(t.junctions?line('Junções',t.junctions):'')+
-    line('Entradas da base',fmt(project.nodes.reduce((s,n)=>s+(n.type==='sale'?n.qty:0),0)))+
+    line('Entradas da base',fmt(project.nodes.reduce((s,n)=>s+(n.type==='sale'?n.qty:0),0)))+line('Custo de construção estimado',cash(buildCost()))+energyLines()+
     '<h3>Equipamentos</h3>'+rows.join('')+'<h3>Ligações</h3>'+
     result.links.map(e=>`<button class="road ${e.blocked?'limited':''}" data-do="road:${edgeKey(e)}">${art('belt')}<span><b>${T[e.type].name} → ${label(node(e.to))}</b><small>${mk(e.tier)} · ${fmt(e.items)} itens/min</small></span><strong>×${e.lanes}</strong></button>`).join('')+
     note('As quantidades de esteiras indicam linhas paralelas entre grupos. A divisão entre máquinas e o comprimento de cada trecho dependem do seu terreno.')+button('help','Valores e fontes','data','btn wide'))
@@ -897,7 +937,7 @@ function sizeDialog(key='refined',mode='dust',amount=Math.ceil(result.totals.dus
         line('Saída de '+T[k].name.toLowerCase(),fmt(totals.sold)+' kg/min')+
         line('Receita por minuto',cash(totals.revenue))+'</div>'+
         '<h3>Equipamentos · '+mk(plan.mk)+'</h3>'+
-        plan.nodes.slice(1).map(n=>line(n.type==='sale'?'Entradas da base':T[n.type].title,fmt(n.qty))).join('')+
+        plan.nodes.slice(1).map(n=>line(n.type==='sale'?'Entradas da base':junction(n)?label(n)+' · '+T[n.material].name:T[n.type].title,fmt(n.qty))).join('')+
         line('Esteiras entre grupos',fmt(plan.edges.reduce((s,e)=>s+e.lanes,0)))+
         (totals.spare>EPS?note('Sobram '+fmt(totals.spare)+' kg/min devido ao arredondamento da entrada de poeira.'):'')
       $('generate').disabled=false
@@ -938,9 +978,10 @@ function balance(){
     line('Material sem destino',fmt(t.spare)+' kg/min')+line('Material vendido',fmt(t.sold)+' kg/min')+
     line('Máquinas de produção',t.machines)+line('Potência instalada',fmt(t.kw)+' kW')+
     line('Receita por minuto',cash(t.revenue))+line('Receita por hora',cash(t.revenue*60))+line('Perda por transporte / min',cash(t.lostRevenue))+
+    line('Custo de construção estimado',cash(buildCost()))+(t.revenue>EPS?line('Payback bruto',fmt(buildCost()/t.revenue/60)+' h de venda'):'')+energyLines()+
     historyPanel()+note('A perda por transporte é a diferença de receita ao liberar apenas as esteiras e entradas da base. Receptores e limites manuais permanecem iguais.')+
     '<h3>Diagnóstico</h3>'+(alerts.length?alerts.map(([id,msg])=>`<button class="alertRow" data-do="show:${id}">${icon('alert')}<span><b>${label(node(id))}</b>${msg}</span>${icon('right')}</button>`).join(''):note(result.transport.issues.length?'Veja os limites de transporte acima.':manual.some(e=>e.manual)?'O limite manual controla a vazão. Toque nele acima para ajustar.':project.nodes.length?'Toda a coleta disponível chega à venda ou é consumida nas receitas. Capacidade livre por arredondamento é normal.':'Adicione equipamentos para começar.'))+
-    note('Valores em regime contínuo, com energia integral. A receita é bruta, sem custos de construção ou eletricidade.')+
+    note('Valores em regime contínuo. Custo estimado nos preços Standard, sem comprimento de esteiras nem Belt Motors; payback é bruto, sem eletricidade.')+
     button('grid','Lista de montagem','inventory','btn wide')+button('settings','Configurar simulação','settings','btn wide'))
 }
 function settings(){
@@ -949,7 +990,7 @@ function settings(){
     <label>Bônus de venda<select id="bonus">${bonuses.map((rate,i)=>`<option value="${rate}" ${project.bonus===rate?'selected':''}>${['Sem bônus','Market Contracts I','Market Contracts II','Market Contracts III','Contratos III + Lunar Exchange'][i]} · +${rate}%</option>`).join('')}</select></label>
     <label class="toggle"><input type="checkbox" id="motion" ${stage.classList.contains('static')?'':'checked'}>Animar o fluxo de materiais</label>
     <button class="btn primary wide">Aplicar ajustes</button></form>
-    <h3>Valores de venda por kg</h3><div id="prices"></div>`+note('Receitas de referência do Moon Sweepers 1.1.1. A venda por kg já considera o bônus selecionado. O nível padrão vale para os receptores e as ligações sem personalização.')+
+    <h3>Valores de venda por kg</h3><div id="prices"></div>`+note('Receitas de referência do Moon Sweepers 1.1.2. A venda por kg já considera o bônus selecionado. Comprar Belt Motors desbloqueia o nível; cada trecho pode ser atualizado individualmente, como no jogo. O nível padrão vale para os receptores e as ligações sem personalização.')+
     button('help','Conferir valores do jogo','data','btn wide')+'<br><br>'+
     '<div class="sources"><a target="_blank" rel="noopener" href="https://wikily.gg/moon-sweepers/materials">Materiais e receitas ↗</a><a target="_blank" rel="noopener" href="https://wikily.gg/moon-sweepers/selling-and-income">Vendas e bônus ↗</a></div>')
   const prices=()=>$('prices').innerHTML=kinds.slice(0,-1).map(k=>line(T[k].name+' · '+T[k].weight+' kg/un.',cash(T[k].price*(1+$('bonus').value/100)))).join('')
@@ -967,12 +1008,12 @@ function help(){
     <b>Coleta e esteiras</b><p>Em Frota, informe os robôs, o método e os receptores. Aplique apenas à entrada ou monte a fábrica para o produto escolhido. O pico teórico é um limite de área, sujeito à densidade de poeira. Um toque na ligação permite alterar a esteira daquele trecho. Vermelho indica onde ampliar o transporte, amarelo indica 100% de uso. A lista de montagem mostra todas as quantidades.</p>
     <b>1. Monte a linha</b><p>Arraste um equipamento para o mapa ou toque para adicionar. Cada bloco pode agrupar várias máquinas. Use − e + ou toque no bloco para digitar uma quantidade.</p>
     <b>2. Conecte as portas</b><p>Arraste do conector de saída para a entrada de outra máquina. Também dá para tocar em um conector e depois no destino iluminado. A prensa usa areia e poeira. A fornalha usa areia e pedra.</p>
-    <b>3. Ajuste o consumo</b><p>Abra cada grupo para ver a entrada real, a demanda e quanto falta. Toque na vazão de uma ligação para limitar o fluxo ou adicionar esteiras paralelas.</p>
-    <b>4. Acompanhe a venda</b><p>Somente os materiais que chegam aos pontos de venda geram receita. O simulador distribui o fluxo para priorizar a receita total e depois a produção. Em caso de empate, um grupo pode receber antes dos outros. Use limites nas esteiras para dividir à sua maneira.</p>
+    <b>3. Ajuste o consumo</b><p>Abra cada grupo para ver a entrada real, a demanda e quanto falta. Toque na vazão de uma ligação para mudar o nível daquele trecho ou adicionar esteiras paralelas.</p>
+    <b>4. Acompanhe a venda</b><p>Somente os materiais que chegam aos pontos de venda geram receita, uma esteira por porta da estação. Ramificar divide igualmente entre os ramais e juntar alterna as entradas, como no jogo; para mudar uma proporção, mude o número de esteiras paralelas de cada ramal ou monte uma árvore de divisores.</p>
     <b>5. Planeje e salve</b><p>Use Planejar para comparar os sete produtos, redimensionar e testar expansões. O nome da fábrica abre Meus projetos. O gráfico de cada indicador acompanha as últimas alterações desta sessão. O botão de seleção permite marcar um conjunto e duplicar suas ligações internas.</p>
-    <b>6. Construa ramais</b><p>Insira um divisor ou unificador numa esteira ou escolha o material da junção vazia nos detalhes. Toque em uma saída e depois na máquina de destino. Os ramais admitem até três ligações do mesmo material. A palavra Manual identifica os limites definidos por você.</p>
+    <b>6. Construa ramais</b><p>Arraste um divisor ou unificador da paleta e solte sobre uma esteira, ou arraste uma ligação e solte sobre outra esteira para criar a junção no meio dela. Também dá para inserir pelo inspetor da esteira. Os ramais admitem até três ligações do mesmo material; divisor de duas saídas divide ao meio e o de três, em terços.</p>
     <b>7. Navegue</b><p>Arraste o fundo para mover o mapa. Use a roda do mouse ou dois dedos para o zoom. A tecla F enquadra tudo, Esc fecha a seleção e Ctrl Z desfaz. As posições em telas verticais e horizontais são independentes.</p></div>`+
-    note('Simulador independente para Moon Sweepers 1.1.1. Calcula médias contínuas, sem atrasos, estoques ou custos. A potência indica o consumo com as máquinas em plena carga. Os dados ficam no seu navegador.')+
+    note('Simulador independente para Moon Sweepers 1.1.2. Calcula médias contínuas, sem atrasos nem estoques; custos de construção são estimados no balanço, sem o comprimento das esteiras. A potência indica o consumo com as máquinas em plena carga. Os dados ficam no seu navegador.')+
     button('settings','Configurações e fontes','settings','btn wide'))
 }
 function projectMenu(){
@@ -1213,7 +1254,15 @@ function endPointer(e){
   if(e.type==='pointercancel')return
   const p=local(e)
   if(d.kind==='tile'){
-    if(!d.moved)addNode(d.type)
+    const hitEdge=d.moved&&['split','merge'].includes(d.type)?document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-edge]'):null
+    if(hitEdge){
+      try{
+        const q=insertJunction(project,hitEdge.dataset.edge,d.type)
+        edit(()=>{project=q;selected=null},true)
+        select(q.nodes.at(-1).id)
+      }catch(err){notify(err.message)}
+    }
+    else if(!d.moved)addNode(d.type)
     else if(p.x>=0&&p.y>=0&&p.x<=stage.clientWidth&&p.y<=stage.clientHeight){
       const margin=H/2*scale+8,side=W/2*scale+10
       const drop=world(Math.max(side,Math.min(p.x,stage.clientWidth-side)),Math.max(margin,Math.min(p.y,stage.clientHeight-margin)))
@@ -1234,10 +1283,11 @@ function endPointer(e){
     const dest=hit?.closest('.node')
     if(d.snap)finishWire(node(d.snap.id),d.snap.port)
     else if(dest)finishWire(node(dest.dataset.node),hit.closest('[data-port]')?.dataset.port)
+    else if(hit?.closest('[data-edge]'))connectToEdge(hit.closest('[data-edge]').dataset.edge)
     else cancelWire()
   }
   if(d.kind==='target')finishWire(node(d.id),d.port)
-  if(d.kind==='edge'&&!d.moved)select(d.key)
+  if(d.kind==='edge'&&!d.moved){if(wire)connectToEdge(d.key);else select(d.key)}
   if(d.kind==='pan'&&!d.moved){cancelWire();select(null)}
 }
 document.addEventListener('pointerdown',startPointer)

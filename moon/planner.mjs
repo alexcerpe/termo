@@ -54,11 +54,65 @@ export function changeTier(p,mk,freeze=false,all=false){
   return q
 }
 export function removeBottlenecks(p,r=solve(p)){
-  const q=clone(p)
-  q.edges.forEach((e,i)=>{if(r.links[i].blocked)e.lanes=r.links[i].minimum})
-  for(const n of q.nodes)if(n.type==='sale'&&r.by[n.id].blocked)n.qty=r.by[n.id].minimum
-  if(!valid(q))throw Error('O ajuste excede 999 esteiras por trecho ou 9.999 entradas. Use um nível superior ou separe a linha.')
+  // Add one physical upgrade at a time (a parallel belt or a station port),
+  // always the one that unlocks the most revenue, until transport is clear.
+  // Equal splitting means doubling every blocked belt would overshoot.
+  let q=clone(p),current=r
+  if(current.links.some(e=>e.blocked&&e.minimum>999)||Object.values(current.by).some(n=>n.type==='sale'&&n.blocked&&n.minimum>9999))throw Error('O ajuste excede 999 esteiras por trecho ou 9.999 entradas. Use um nível superior ou separe a linha.')
+  for(let step=0;step<500&&current.transport.issues.length;step++){
+    const candidates=[]
+    for(const e of current.links)if(e.blocked&&e.lanes<999)candidates.push(q2=>q2.edges.find(v=>edgeKey(v)===edgeKey(e)).lanes++)
+    for(const n of Object.values(current.by))if(n.type==='sale'&&n.blocked&&n.qty<9999)candidates.push(q2=>q2.nodes.find(v=>v.id===n.id).qty++)
+    let best=null
+    for(const apply of candidates){
+      const trial=clone(q);apply(trial)
+      if(!valid(trial))continue
+      const solved=solve(trial)
+      const gain=solved.totals.revenue-current.totals.revenue
+      if(!best||gain>best.gain+1e-9||(Math.abs(gain-best.gain)<=1e-9&&solved.transport.issues.length<best.solved.transport.issues.length))
+        best={trial,solved,gain}
+    }
+    if(!best)break
+    q=best.trial;current=best.solved
+  }
+  if(current.transport.issues.length&&!valid(q))throw Error('O ajuste excede 999 esteiras por trecho ou 9.999 entradas. Use um nível superior ou separe a linha.')
   return q
+}
+
+// Rank single transport upgrades by the revenue each one unlocks on its own.
+// Only blocked links, blocked sale intakes and held fleet collection are
+// candidates, so a long bottleneck list collapses to the change that pays
+// first. Costs are not modelled: gain is gross revenue per minute.
+export function bestUpgrades(p,r=solve(p)){
+  const base=r.totals,options=[]
+  const consider=(option,apply)=>{
+    const q=clone(p);apply(q)
+    if(!valid(q))return
+    const totals=solve(q).totals,gain=totals.revenue-base.revenue
+    if(gain>1e-6)options.push({...option,revenue:totals.revenue,gain,sold:totals.sold,gainSold:totals.sold-base.sold})
+  }
+  for(const e of r.links){
+    if(!e.blocked)continue
+    const key=edgeKey(e),at=q=>q.edges.find(v=>edgeKey(v)===key)
+    if(e.lanes<999)consider({kind:'lane',key,type:e.type,from:e.from,to:e.to,lanes:e.lanes+1},q=>at(q).lanes++)
+    if(e.tier<8)consider({kind:'tier',key,type:e.type,from:e.from,to:e.to,tier:e.tier+1},q=>at(q).mk=e.tier+1)
+  }
+  for(const n of Object.values(r.by)){
+    if(n.type==='sale'&&n.blocked&&n.qty<9999)
+      consider({kind:'entry',key:n.id,entries:n.qty+1},q=>q.nodes.find(v=>v.id===n.id).qty++)
+    if(n.fleetData?.blocked>1e-6&&n.fleetData.receivers<9999)
+      consider({kind:'receiver',key:n.id,receivers:n.fleetData.receivers+1},
+        q=>q.nodes.find(v=>v.id===n.id).fleet.receivers=n.fleetData.receivers+1)
+  }
+  if(p.mk<8&&(r.transport.issues.length||base.held>1e-6)){
+    const q=changeTier(p,p.mk+1,true)
+    if(valid(q)){
+      const totals=solve(q).totals,gain=totals.revenue-base.revenue
+      if(gain>1e-6)options.push({kind:'globalTier',key:'mk',tier:p.mk+1,revenue:totals.revenue,gain,sold:totals.sold,gainSold:totals.sold-base.sold})
+    }
+  }
+  const order={lane:0,tier:1,entry:2,receiver:3,globalTier:4}
+  return options.sort((a,b)=>b.gain-a.gain||order[a.kind]-order[b.kind]||String(a.key).localeCompare(String(b.key)))
 }
 
 // A standard line consumes dust directly at one or two destinations. Each
@@ -121,18 +175,36 @@ export function planProduct(p,product,ideal=false){
   const dust=q.nodes[0],targets=q.edges.filter(e=>e.from===dust.id)
   const first=solve(q)
   const demand=targets.map(e=>first.links.find(t=>edgeKey(t)===edgeKey(e)).rate)
-  const inputs=inputLanes(rates,demand,belt)
   q.edges=q.edges.filter(e=>e.from!==dust.id)
-  const base=q.nodes.length
-  for(const [i,source] of sources.entries()){
-    const n={...dust,id:i?base+i:1,qty:source.qty,x:-358*Math.ceil(i/2),y:(i%2)*300,mx:-340*Math.ceil(i/2),my:(i%2)*282}
-    if(source.fleet)n.fleet=source.fleet
+  let next=Math.max(...q.nodes.map(n=>n.id))+1
+  const junctionNode=(type,x,y)=>{const n={id:next++,type,qty:1,material:'dust',even:true,x,y,rev:false,mx:x,my:y,mrev:false};q.nodes.push(n);return n}
+  // Fontes se juntam em unificadores e só então dividem, como no jogo:
+  // nada de uma fonte se repartir livremente entre destinos.
+  let head=null
+  if(targets.length>1){
+    head=junctionNode('split',-180,150)
+    targets.forEach((e,k)=>q.edges.push({from:head.id,to:e.to,lanes:Math.max(1,Math.ceil(demand[k]/belt-1e-8)),cap:null}))
+  }else head=q.nodes.find(n=>n.id===targets[0].to)
+  const up=v=>Math.max(1,Math.ceil(v/belt-1e-8))
+  const sourceNodes=sources.map((source,i)=>{
+    const n={...dust,id:i?next++:1,qty:source.qty,x:-716,y:i*300-300,mx:-680,my:i*282-282}
+    if(source.fleet)n.fleet=source.fleet;else delete n.fleet
     if(i)q.nodes.push(n);else q.nodes[0]=n
-    targets.forEach((e,k)=>{
-      const lanes=inputs[i][k]
-      if(lanes)q.edges.push({...e,from:n.id,lanes})
-    })
+    return {node:n,rate:rates[i]}
+  })
+  let level=sourceNodes
+  while(level.length>1){
+    const merged=[]
+    for(let i=0;i<level.length;i+=3){
+      const group=level.slice(i,i+3)
+      if(group.length===1){merged.push(group[0]);continue}
+      const m=junctionNode('merge',-460,group[0].node.y)
+      for(const g of group)q.edges.push({from:g.node.id,to:m.id,lanes:up(g.rate),cap:null})
+      merged.push({node:m,rate:group.reduce((sum,g)=>sum+g.rate,0)})
+    }
+    level=merged
   }
+  q.edges.push({from:level[0].node.id,to:head.id,lanes:up(level[0].rate),cap:null})
   if(!valid(q))throw Error('O plano ficou grande demais para uma única linha. Separe as entradas em módulos.')
   return q
 }
@@ -189,7 +261,7 @@ export function insertJunction(p,key,type){
   const start=q.nodes.find(n=>n.id===edge.from),end=q.nodes.find(n=>n.id===edge.to)
   let id=1
   while(q.nodes.some(n=>n.id===id))id++
-  const item={id,type,qty:1,material:material(start),rev:start.rev,mrev:start.mrev,even:false}
+  const item={id,type,qty:1,material:material(start),rev:start.rev,mrev:start.mrev,even:true}
   for(const [x,y] of [['x','y'],['mx','my']]){
     const dx=end[x]-start[x],dy=end[y]-start[y],axis=Math.abs(dx)>=Math.abs(dy)?x:y
     const d=axis===x?dx:dy,sign=Math.sign(d)||1

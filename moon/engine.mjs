@@ -78,8 +78,21 @@ export function preset(key='refined'){
       mx:(mrev?1-i%2:i%2)*340,my:Math.floor(i/2)*282,mrev})
     if(i)p.edges.push({from:i,to:i+1,lanes:1,cap:null})
   })
-  if(chain.includes('stone'))p.edges.push({from:1,to:3,lanes:1,cap:null})
-  if(glass)p.edges.push({from:2,to:4,lanes:1,cap:null})
+  if(chain.includes('stone')&&!glass)p.edges.push({from:1,to:3,lanes:1,cap:null})
+  if(glass){
+    // Vidro pede 2/3 da poeira nas câmaras e 1/3 direto nas prensas:
+    // divisor de três vias com dois ramais reunidos nas câmaras.
+    p.edges=p.edges.filter(e=>!(e.from===1&&e.to===2))
+    p.edges.push({from:2,to:4,lanes:1,cap:null})
+    const base=chain.length,sale=p.nodes.at(-1)
+    const at=(id,type,x,y)=>({id,type,qty:1,material:'dust',even:true,x,y,rev:false,mx:x,my:y,mrev:false})
+    p.nodes.splice(p.nodes.length-1,0,
+      at(base+1,'split',180,-300),at(base+2,'merge',540,-300),at(base+3,'merge',540,620))
+    p.edges.push({from:1,to:base+1,lanes:1,cap:null},{from:base+1,to:base+2,lanes:1,cap:null},
+      {from:base+1,to:base+3,lanes:1,cap:null},{from:base+1,to:3,lanes:1,cap:null},
+      {from:base+2,to:2,lanes:1,cap:null},{from:base+3,to:2,lanes:1,cap:null})
+    sale.x+=358
+  }
   return p
 }
 
@@ -123,7 +136,7 @@ function maximize(rows,objective){
   }
   throw Error('Não foi possível equilibrar a rede')
 }
-function runNetwork(p,unlimited=false){
+function runNetwork(p,unlimited=false,caps=null,focus=null){
   if(!valid(p))throw Error('Projeto inválido')
   const by={},rows=[],objective=p.edges.map(()=>0)
   // In the relaxed solve, prefer unused installed capacity before any
@@ -149,7 +162,7 @@ function runNetwork(p,unlimited=false){
       totals.kw+=t.kw*n.qty;totals.machines+=n.qty
       info.index=objective.length
       // Prefer actual sales. Secondary objective keeps open production lines previewable.
-      objective.push(1)
+      objective.push(focus==null?1:0)
       rows.push([[[info.index,1]],capacity])
       for(const [k,v] of Object.entries(t.inputs)){
         info.need[k]=capacity*v/t.batch;info.got[k]=0
@@ -171,17 +184,35 @@ function runNetwork(p,unlimited=false){
     a.outs.push(i);b.ins.push(i)
     if(e.cap!=null)rows.push([[[i,1]],e.cap])
     if(!unlimited||e.cap==null||e.cap>physical)transport([[i,1]],physical,speed*t.weight)
-    if(b.type==='sale')objective[i]=t.price*1000
+    if(focus!=null)objective[i]=i===focus?1000:0
+    else if(b.type==='sale')objective[i]=t.price*1000
+    if(caps?.has(i))rows.push([[[i,1]],caps.get(i)])
     return {...e,type:material(a),tier,speed,physical,limit}
   })
   // A connected factory with an available sales path runs at sustainable
   // throughput. A chain still under construction can preview open outputs.
+  for(const n of Object.values(by))if(n.type==='sale'){
+    // Each incoming belt occupies one station port and brings only its own
+    // tier's throughput; ports beyond the connected belts add nothing.
+    const cap=n.intakeMk?BELTS[n.intakeMk-1]:Infinity
+    n.portSpeeds=n.ins.flatMap(i=>Array(links[i].lanes).fill(Math.min(BELTS[links[i].tier-1],cap)))
+    n.portsUsed=n.portSpeeds.length
+    n.capacity=n.portSpeeds.length?n.portSpeeds.slice().sort((a,b)=>b-a).slice(0,n.qty).reduce((a,b)=>a+b,0):BELTS[n.finalMk-1]*n.qty
+  }
   const feasible=n=>n.ready??=(n.type==='dust'||(junction(n)?n.ins.some(i=>feasible(by[links[i].from])):
     inputTypes(n).every(k=>n.ins.some(i=>links[i].type===k&&feasible(by[links[i].from])))))
   const outlet=n=>n.canSell??=(n.type==='sale'||n.outs.some(i=>{
     const next=by[links[i].to]
     return feasible(next)&&outlet(next)
   }))
+  // Branching always alternates capsules, with or without an explicit
+  // splitter: outputs share equally per parallel belt, so a destination
+  // fed by two belts receives twice one fed by a single belt. Joining is
+  // handled by the fair-share caps in runFair().
+  for(const n of Object.values(by))for(const i of n.outs.slice(1)){
+    const a=links[n.outs[0]],b=links[i]
+    rows.push([[[i,a.lanes],[n.outs[0],-b.lanes]],0],[[[i,-a.lanes],[n.outs[0],b.lanes]],0])
+  }
   for(const n of Object.values(by)){
     if(n.type==='sale'){
       transport(n.ins.map(i=>[i,1/TYPES[links[i].type].weight]),n.capacity,BELTS[n.finalMk-1])
@@ -192,8 +223,6 @@ function runNetwork(p,unlimited=false){
     if(junction(n)){
       const net=[...outgoing,...n.ins.map(i=>[i,-1])]
       rows.push([net,0],[net.map(([i,c])=>[i,-c]),0])
-      const arms=n.type==='split'?n.outs:n.ins
-      if(n.even)for(const i of arms.slice(1))rows.push([[[i,1],[arms[0],-1]],0],[[[i,-1],[arms[0],1]],0])
       continue
     }
     rows.push([[...outgoing,[n.index,-1]],0])
@@ -236,8 +265,51 @@ function runNetwork(p,unlimited=false){
 
 // A belt at exactly 100% is not necessarily a bottleneck. For comparison
 // keep the same inputs, recipes and user limits and relax only transport.
+
+// A merger takes capsules from its inputs in turn. When the output cannot
+// take everything, saturated inputs share it equally, while an input that
+// runs dry hands its share to the others (max-min fair allocation). The LP
+// alone would starve one branch on ties, so measure each branch's real
+// supply with a focused solve and cap inputs at their fair share.
+function runFair(p){
+  let caps=new Map(),actual=runNetwork(p,false,caps)
+  for(let round=0;round<8;round++){
+    let changed=false
+    for(const n of Object.values(actual.by)){
+      const groups={}
+      for(const i of n.ins)(groups[actual.links[i].type]??=[]).push(i)
+      for(const ins of Object.values(groups)){
+        if(ins.length<2)continue
+        const rates=ins.map(i=>actual.links[i].rate),total=rates.reduce((a,b)=>a+b,0)
+        const perLane=ins.map((i,k)=>rates[k]/actual.links[i].lanes)
+        if(total<1e-6||Math.max(...perLane)-Math.min(...perLane)<1e-6)continue
+        const supplies=ins.map(i=>{
+          const own=new Map([...caps].filter(([k])=>!ins.includes(k)))
+          return runNetwork(p,false,own,i).links[i].rate
+        })
+        if(supplies.reduce((a,b)=>a+b,0)<=total+1e-6)continue
+        let remaining=total,pending=supplies.map((v,i)=>[v,i])
+        const fair=new Array(supplies.length).fill(0)
+        while(pending.length){
+          const lanes=pending.reduce((sum,[,i])=>sum+actual.links[ins[i]].lanes,0)
+          const level=remaining/lanes
+          const dry=pending.filter(([v,i])=>v<=level*actual.links[ins[i]].lanes+1e-9)
+          if(!dry.length){for(const [,i]of pending)fair[i]=level*actual.links[ins[i]].lanes;break}
+          for(const [v,i]of dry){fair[i]=v;remaining-=v}
+          pending=pending.filter(([v,i])=>v>level*actual.links[ins[i]].lanes+1e-9)
+        }
+        ins.forEach((edge,i)=>{
+          if(Math.abs((caps.get(edge)??Infinity)-fair[i])>1e-6){caps.set(edge,fair[i]);changed=true}
+        })
+      }
+    }
+    if(!changed)break
+    actual=runNetwork(p,false,caps)
+  }
+  return actual
+}
 export function solve(p){
-  const actual=runNetwork(p)
+  const actual=runFair(p)
   const full=actual.links.some(e=>e.rate>=e.physical-1e-6)||
     Object.values(actual.by).some(n=>n.type==='sale'&&n.load>=1-1e-6)
   const free=full?runNetwork(p,true):actual
@@ -258,7 +330,8 @@ export function solve(p){
   for(const n of Object.values(actual.by)){
     if(n.type!=='sale')continue
     n.request=Math.max(n.items,more?free.by[n.id].items:0)
-    n.minimum=required(n.request,BELTS[n.finalMk-1])
+    const fastest=Math.max(BELTS[n.finalMk-1],...(n.portSpeeds||[]))
+    n.minimum=Math.max(required(n.request,fastest),n.portsUsed||0)
     n.blocked=n.minimum>n.qty
     if(n.blocked)issues.push(n.id)
   }
@@ -278,31 +351,23 @@ export function solve(p){
 export function sizeLine(product,amount,mode='dust',mk=8,bonus=28){
   if(!kinds.slice(0,-1).includes(product)||!Number.isFinite(amount)||amount<=0||(mode!=='fleet'&&!Number.isInteger(amount)))throw Error('Escolha uma quantidade inteira positiva.')
   const p=preset(product),belt=BELTS[mk-1]
+  const base=runFair({...p,mk:8,bonus:0})
+  const productNode=p.nodes.find(n=>n.type===product)
+  const scale=mode==='machines'?amount/productNode.qty
+    :mode==='output'?amount/base.totals.sold
+    :amount/p.nodes[0].qty
   p.bonus=bonus;p.mk=mk
-  const productNode=p.nodes.at(-2)
-  const target=mode==='machines'?(TYPES[product].rate||1)*amount:amount
-  const demand={[productNode.id]:target}
-  const flows=new Map()
-  for(const n of p.nodes.slice(0,-1).reverse()){
-    const t=TYPES[n.type]
-    for(const e of p.edges.filter(e=>e.to===n.id)){
-      const src=p.nodes.find(v=>v.id===e.from)
-      const r=demand[n.id]*t.inputs[src.type]/t.batch
-      demand[src.id]=(demand[src.id]||0)+r
-      flows.set(e,r)
-    }
-  }
-  const ratio=(mode==='dust'||mode==='fleet')?amount/demand[1]:1
   const up=v=>Math.max(1,Math.ceil(v-1e-8))
-  const sold=target*ratio,ports=up(sold/TYPES[product].weight/belt)
   for(const n of p.nodes){
-    n.qty=n.type==='sale'?ports:up(demand[n.id]*ratio/(TYPES[n.type].rate||1))
+    if(n.type==='sale')n.qty=up(base.totals.sold*scale/TYPES[product].weight/belt)
+    else if(junction(n))n.qty=1
+    else n.qty=up(n.qty*scale)
   }
-  for(const e of p.edges){
-    const weight=TYPES[p.nodes.find(v=>v.id===e.from).type].weight
-    e.lanes=up((flows.get(e)??target)*ratio/(weight*belt))
-    if(mode==='output'&&e.to===p.nodes.at(-1).id)e.cap=sold
-  }
+  p.edges.forEach((e,i)=>{
+    const weight=TYPES[base.links[i].type].weight
+    e.lanes=up(base.links[i].rate*scale/(weight*belt))
+    e.cap=null
+  })
   if(!valid(p))throw Error('Essa vazão ultrapassa os limites de uma linha. Divida em linhas menores.')
   return p
 }
