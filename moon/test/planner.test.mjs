@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {solve,preset,sizeFleet,sizeLine,valid,BELTS} from '../engine.mjs'
 import {collection,defaultFleet} from '../fleet.mjs'
-import {removeBottlenecks,changeTier,rankProducts,expansion,duplicate,insertJunction,planProduct,rootIssues,percent} from '../planner.mjs'
+import {removeBottlenecks,changeTier,rankProducts,expansion,duplicate,insertJunction,planProduct,rootIssues,percent,bestUpgrades} from '../planner.mjs'
 const near=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,a+' != '+b)
 function fan(count,qty,mk=8){
   const p=preset('dust');p.mk=mk;p.nodes[0].qty=qty
@@ -62,14 +62,25 @@ test('sete produtos, uma mesma coleta e uma expansão reversível',()=>{
   assert.equal(expansion(p,'4-5','belt',2).edges[3].lanes,24)
 })
 test('divisor alternado, unificador, descarte de ciclos e conservação de material',()=>{
+  // Como no jogo: divisor de duas saídas divide ao meio e o de três, em
+  // terços, sem opção de fluxo livre; ramal lento limita os demais.
   let q=insertJunction(preset('dust'),'1-2','split')
-  q.nodes.at(-1).even=true
   q.nodes.push({...q.nodes[1],id:4})
   q.edges.push({from:3,to:4,cap:null,lanes:1})
   let r=solve(q);near(r.by[2].output,150);near(r.by[4].output,150)
+  q.nodes.push({...q.nodes[1],id:5});q.edges.push({from:3,to:5,cap:null,lanes:1})
+  r=solve(q);near(r.by[2].output,100);near(r.by[4].output,100);near(r.by[5].output,100)
+  q.edges.find(e=>e.to===4).cap=50;near(solve(q).totals.sold,150)
+  // Unificador alterna as entradas: ramal que seca não trava os demais,
+  // mas ramais saturados dividem a saída igualmente.
   let m=insertJunction(preset('dust'),'1-2','merge')
   m.nodes.push({...m.nodes[0],id:4,qty:70});m.edges.push({from:4,to:3,cap:null,lanes:1})
   near(solve(m).totals.sold,370)
+  m.edges.find(e=>e.from===3).cap=200
+  r=solve(m);near(r.links.find(e=>e.from===1).rate,130);near(r.links.find(e=>e.from===4).rate,70)
+  let m2=insertJunction(preset('dust'),'1-2','merge')
+  m2.nodes.push({...m2.nodes[0],id:4});m2.edges.push({from:4,to:3,cap:null,lanes:1})
+  r=solve(m2);near(r.links.find(e=>e.from===1).rate,240);near(r.links.find(e=>e.from===4).rate,240)
   m.edges.push({from:3,to:3,cap:null,lanes:1});assert.ok(!valid(m))
 })
 test('cópias preservam os limites e os dois layouts, sem ligação com a original',()=>{
@@ -86,16 +97,16 @@ test('expansões fora do limite são bloqueadas antes de aplicar',()=>{
   assert.throws(()=>removeBottlenecks(p),/999/)
 })
 
-test('duas entradas de 480 kg/min alimentam destinos separados sem dobrar as esteiras',()=>{
+test('duas entradas de 480 kg/min se juntam e dividem pelo manifold',()=>{
   const p=duplicate(sizeLine('refined',480),new Set([1]))
   const q=planProduct(p,'refined')
   const r=solve(q)
   near(r.totals.sold,960)
   near(r.totals.idleDust,0)
-  assert.equal(r.links.filter(e=>e.type==='dust').length,2)
-  assert.equal(r.totals.lanes,7)
+  assert.equal(r.links.filter(e=>e.type==='dust').length,5)
+  assert.equal(r.totals.lanes,11)
 })
-test('roteamento de três fontes usa o mínimo de esteiras nos oito níveis',()=>{
+test('roteamento de três fontes usa manifold físico nos oito níveis',()=>{
   for(let mk=1;mk<=8;mk++){
     const belt=BELTS[mk-1]
     const p=duplicate(sizeLine('dust',belt),new Set([1]),2)
@@ -105,7 +116,7 @@ test('roteamento de três fontes usa o mínimo de esteiras nos oito níveis',()=
       near(r.totals.idleDust,0)
       near(r.totals.sold,belt*(k==='glass'?2:3))
       const lanes=r.links.filter(e=>e.type==='dust').reduce((n,e)=>n+e.lanes,0)
-      assert.equal(lanes,k==='glass'?3:4)
+      assert.equal(lanes,k==='glass'?11:10)
     }
   }
 })
@@ -128,4 +139,24 @@ test('a prévia de expansão separa o ganho isolado do redimensionamento automá
   assert.ok(auto.totals.receivers>61)
   near(auto.totals.held,0)
   near(fixed.totals.raw,auto.totals.raw)
+})
+
+test('melhor upgrade isolado aponta a esteira de brita',()=>{
+  const options=bestUpgrades({...preset('refined'),mk:4,bonus:0})
+  assert.equal(options[0].kind,'lane');assert.equal(options[0].key,'4-5');assert.equal(options[0].type,'gravel')
+  near(options[0].gain,1440);near(options[0].revenue,2880)
+  near(options[1].gain,720)
+  assert.ok(options.every(option=>option.key==='4-5'||option.kind==='globalTier'))
+  assert.deepEqual(bestUpgrades({...preset('refined'),bonus:0}),[])
+})
+test('melhor upgrade cobre entrada da base e receptor, sem confundir limite manual',()=>{
+  const sale=preset('dust');sale.bonus=0
+  sale.nodes.push({...sale.nodes[0],id:3});sale.edges.push({...sale.edges[0],from:3})
+  const entry=bestUpgrades(sale)
+  assert.equal(entry.length,1);assert.equal(entry[0].kind,'entry');near(entry[0].gain,120)
+  const fleet=sizeFleet('refined',{...defaultFleet(),receivers:1})
+  const receiver=bestUpgrades(fleet)
+  assert.equal(receiver[0].kind,'receiver');assert.equal(receiver[0].receivers,2);assert.ok(receiver[0].gain>0)
+  const manual={...preset('refined'),bonus:0};manual.edges[3].cap=100
+  assert.deepEqual(bestUpgrades(manual),[])
 })

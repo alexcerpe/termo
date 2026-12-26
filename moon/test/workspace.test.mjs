@@ -20,7 +20,7 @@ test('links m1 originais continuam abrindo a frota e as esteiras personalizadas'
   assert.deepEqual(solve(copy).totals,solve(p).totals)
 })
 test('compartilhamento conserva junções, distribuição e coleta à distância',()=>{
-  const p=insertJunction(sizeFleet('glass',{...defaultFleet(),mode:'away',rRate:67}),'1-2','split')
+  const p=insertJunction(sizeFleet('glass',{...defaultFleet(),mode:'away',rRate:67}),'1-6','split')
   p.nodes.at(-1).even=true
   const code=encodeProject(p),q=decodeProject(code)
   assert.equal(q.nodes.at(-1).even,true)
